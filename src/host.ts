@@ -109,7 +109,7 @@ export class HostCommands {
    */
   async create(name: string, addrs: string[] = []): Promise<HostCreateResult> {
     const n = v.hostName(name);
-    const ips = v.hostAddresses(addrs);
+    const ips = v.hostAddresses(addrs, 'addrs', { documentation: this.#r.allowDocumentationAddresses });
     if (!ips.length && v.isInZone(n)) throw invalid(needsGlue([n]));
     return this.#r.exclusive(async () => {
       const res = await this.#r.send('host:create', (id) => build.hostCreate(n, ips, id));
@@ -125,7 +125,7 @@ export class HostCommands {
     const part = (p: HostUpdate['add'], field: 'add' | 'rem') =>
       p
         ? {
-            addrs: p.addrs ? (field === 'add' ? v.hostAddresses(p.addrs, `${field}.addrs`) : v.ipAddresses(p.addrs, `${field}.addrs`)) : [],
+            addrs: p.addrs ? (field === 'add' ? v.hostAddresses(p.addrs, `${field}.addrs`, { documentation: this.#r.allowDocumentationAddresses }) : v.ipAddresses(p.addrs, `${field}.addrs`)) : [],
             statuses: p.statuses ? v.statuses(p.statuses, v.HOST_CLIENT_STATUSES, `${field}.statuses`) : [],
           }
         : undefined;
@@ -156,7 +156,7 @@ export class HostCommands {
   /** Set the host's addresses to exactly this list (adds and removes what differs, in one update). */
   async setAddresses(name: string, addrs: string[]): Promise<SetAddressesResult> {
     const n = v.hostName(name);
-    const wanted = v.hostAddresses(addrs);
+    const wanted = v.hostAddresses(addrs, 'addrs', { documentation: this.#r.allowDocumentationAddresses });
     if (!wanted.length && v.isInZone(n)) throw invalid(needsGlue([n]));
     return this.#r.exclusive(async () => {
       // Both sides canonical, so a registry that spells an address differently is no change.

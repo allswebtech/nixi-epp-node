@@ -149,7 +149,7 @@ const ipKey = (a: string) => {
     return a.toLowerCase();
   }
 };
-/** How OT&E writes an IPv6 address back: all eight groups, no "::" (2400:1234:0:0:5:6:7:8 for 2400:1234::5:6:7:8, run 2 of 12 Dec 2026). */
+/** How OT&E writes an IPv6 address back: all eight groups, no "::" (2001:db8:0:0:5:6:7:8 for 2001:db8::5:6:7:8, run 2 of 12 Dec 2026). */
 const expanded = (a: string) => {
   const k = ipKey(a);
   if (!k.includes(':') || k.includes('.')) return k;

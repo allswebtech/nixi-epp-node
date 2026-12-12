@@ -99,17 +99,17 @@ describe('host names and addresses', () => {
     assert.deepEqual(v.ipAddress('203.0.113.10'), { ip: '203.0.113.10', version: 'v4' });
     assert.deepEqual(v.ipAddress('2001:DB8::1'), { ip: '2001:db8::1', version: 'v6' });
     const canonical: Array<[string, string]> = [
-      ['2400:1234:0:0:5:6:7:8', '2400:1234::5:6:7:8'],
+      ['2001:db8:0:0:5:6:7:8', '2001:db8::5:6:7:8'],
       ['2001:0db8:0000:0000:0000:0000:0000:0001', '2001:db8::1'],
       ['2001:db8:0:1:0:0:0:1', '2001:db8:0:1::1'],
       ['2001:db8:0:0:1:0:0:1', '2001:db8::1:0:0:1'],
       ['2001:db8:0:1:1:1:1:1', '2001:db8:0:1:1:1:1:1'],
       ['0:0:0:0:0:0:0:0', '::'],
-      ['::FFFF:1.2.3.4', '::ffff:1.2.3.4'],
+      ['::FFFF:192.0.2.1', '::ffff:192.0.2.1'],
     ];
     for (const [given, want] of canonical) assert.equal(v.ipAddress(given).ip, want, given);
-    assert.deepEqual(v.ipAddresses(['2400:1234::53', '2400:1234:0:0:0:0:0:53']), ['2400:1234::53'], 'one address in two spellings is one address');
-    assert.equal(v.canonicalIp('2400:ABCD:0:0:5:6:7:8'), '2400:abcd::5:6:7:8');
+    assert.deepEqual(v.ipAddresses(['2001:db8::53', '2001:db8:0:0:0:0:0:53']), ['2001:db8::53'], 'one address in two spellings is one address');
+    assert.equal(v.canonicalIp('2001:DB8:ABCD:0:0:6:7:8'), '2001:db8:abcd::6:7:8');
     refused(() => v.ipAddress('fe80::1%eth0'), /zone/);
     refused(() => v.ipAddress('1.02.3.4'));
     refused(() => v.ipAddress('203.0.113.256'));
@@ -140,7 +140,7 @@ describe('host names and addresses', () => {
       ['255.255.255.255', /reserved/],
       ['::', /unspecified/],
       ['::1', /loopback/],
-      ['::ffff:1.2.3.4', /IPv4-mapped/],
+      ['::ffff:192.0.2.1', /IPv4-mapped/],
       ['fc00::1', /unique local/],
       ['fd12:3456::1', /unique local/],
       ['fe80::1', /link-local/],
@@ -154,13 +154,15 @@ describe('host names and addresses', () => {
       ['2001:10::1', /ORCHID/],
       ['2001:20::1', /ORCHIDv2/],
       ['100::1', /not a global unicast/],
-      ['64:ff9b::1.2.3.4', /not a global unicast/],
+      ['64:ff9b::192.0.2.1', /not a global unicast/],
       ['4000::1', /not a global unicast/],
     ];
     for (const [ip, why] of special) refused(() => v.publicAddress(ip), why);
-    for (const ip of ['1.2.3.4', '8.8.4.4', '172.32.0.1', '192.0.3.1', '198.20.0.1', '223.255.255.254', '2400:1234::10', '2a00:1450::1', '2002:102:304::1']) assert.equal(v.publicAddress(ip), ip);
-    assert.deepEqual(v.hostAddresses(['1.2.3.4', '2400:1234::10']), ['1.2.3.4', '2400:1234::10']);
-    refused(() => v.hostAddresses(['1.2.3.4', '192.0.2.1']), /addrs 192\.0\.2\.1 is a documentation/);
+    // The rule table itself is checked against the IANA registries in final-review.test.ts; an
+    // allowed address is shown with the test option, so no test names a routable address.
+    for (const ip of ['192.0.2.1', '198.51.100.255', '203.0.113.10', '2001:db8::10', '3fff:fff::1']) assert.equal(v.publicAddress(ip, 'address', { documentation: true }), ip);
+    assert.deepEqual(v.hostAddresses(['203.0.113.10', '2001:db8::10'], 'addrs', { documentation: true }), ['203.0.113.10', '2001:db8::10']);
+    refused(() => v.hostAddresses(['203.0.113.10', '2001:db8::10']), /addrs 203\.0\.113\.10 is a documentation \(TEST-NET-3, RFC 5737\)/);
     // Removing a wrong address must stay possible: plain syntax only.
     assert.deepEqual(v.ipAddresses(['192.0.2.1']), ['192.0.2.1']);
   });

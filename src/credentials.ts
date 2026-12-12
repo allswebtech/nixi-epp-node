@@ -56,12 +56,15 @@ function fromBase64(value: string): string | null {
 
 /**
  * How a value is named in a problem. Key material must never reach a message, so a value is
- * quoted only when it cannot be base64 or PEM: one short line with a character neither uses
- * (".", "~", "\\", ":", a space). Anything else is named by its length only.
+ * quoted only when it cannot be base64 or PEM in any spacing: one short line that, with all its
+ * white space taken out, still has a character neither uses (".", "~", "\\", ":"), and no
+ * "-----". Anything else is named by its length only.
  */
 function shown(value: string): string {
+  const compact = value.replace(/\s+/g, '');
   // eslint-disable-next-line no-control-regex
-  return value.length <= 255 && !/[\x00-\x1f\x7f]/.test(value) && /[^A-Za-z0-9+/=_-]/.test(value) ? value : `the value given (${value.length} characters)`;
+  const quotable = value.length <= 255 && !/[\x00-\x1f\x7f]/.test(value) && !value.includes('-----') && /[^A-Za-z0-9+/=_-]/.test(compact);
+  return quotable ? value : `the value given (${value.length} characters)`;
 }
 
 /**

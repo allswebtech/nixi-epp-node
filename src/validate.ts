@@ -39,6 +39,8 @@ function hostLike(value: unknown, field: string): string {
       const u = domainToUnicode(l);
       if (!u || u === l) throw invalid(`${field} "${shown}" has "${l}", which is not a valid A-label (Punycode)`);
       const cp = [...u];
+      // The LDH hyphen rules hold for U-labels too (RFC 5891 §4.2.3.1).
+      if (u.startsWith('-') || u.endsWith('-')) throw invalid(`${field} "${shown}" has a hyphen at the start or end of a label`);
       // Registry guide, message #10071: "--" in positions 3 and 4 of a U-label (RFC 5890 §2.3.1).
       if (cp[2] === '-' && cp[3] === '-') throw invalid(`${field} "${shown}" has "--" in positions 3 and 4 of a label, which the registry refuses (guide message #10071)`);
     } else if (l.length >= 4 && l[2] === '-' && l[3] === '-') {
@@ -185,7 +187,7 @@ export function dateTime(value: unknown, field: string): string {
  * The canonical text of an IP address, so that two spellings of one address compare equal:
  * RFC 5952 for IPv6 (lower case, "::" for the longest run of zero groups, no leading zeros) and
  * the dotted quad for IPv4. Null when the value is not an address. OT&E writes IPv6 back with
- * every group (2400:1234:0:0:5:6:7:8 for 2400:1234::5:6:7:8), so a plain string comparison would see a change.
+ * every group (2001:db8:0:0:5:6:7:8 for 2001:db8::5:6:7:8), so a plain string comparison would see a change.
  */
 export function canonicalIp(value: string): string | null {
   const kind = isIP(value);
@@ -206,70 +208,76 @@ export function ipAddresses(value: unknown, field = 'addrs'): string[] {
   return list(value, field, (v, f) => ipAddress(v, f).ip, { max: 13 });
 }
 
-type Rule = [list: BlockList, what: string];
+/**
+ * Address ranges a name server cannot use (IANA special-purpose registries, RFC 6890 and later):
+ * [network, prefix length, what it is, documentation range?].
+ */
+export const SPECIAL_USE_V4: ReadonlyArray<readonly [string, number, string, boolean]> = [
+  ['0.0.0.0', 32, 'the unspecified', false],
+  ['0.0.0.0', 8, 'a "this network" (RFC 791)', false],
+  ['10.0.0.0', 8, 'a private (RFC 1918)', false],
+  ['100.64.0.0', 10, 'a shared, carrier-grade NAT (RFC 6598)', false],
+  ['127.0.0.0', 8, 'a loopback', false],
+  ['169.254.0.0', 16, 'a link-local', false],
+  ['172.16.0.0', 12, 'a private (RFC 1918)', false],
+  ['192.0.0.0', 24, 'an IETF protocol assignment (RFC 6890)', false],
+  ['192.0.2.0', 24, 'a documentation (TEST-NET-1, RFC 5737)', true],
+  ['192.88.99.0', 24, 'a retired 6to4 relay (RFC 7526)', false],
+  ['192.168.0.0', 16, 'a private (RFC 1918)', false],
+  ['198.18.0.0', 15, 'a benchmarking (RFC 2544)', false],
+  ['198.51.100.0', 24, 'a documentation (TEST-NET-2, RFC 5737)', true],
+  ['203.0.113.0', 24, 'a documentation (TEST-NET-3, RFC 5737)', true],
+  ['224.0.0.0', 4, 'a multicast', false],
+  ['240.0.0.0', 4, 'a reserved (RFC 1112)', false],
+];
+
+export const SPECIAL_USE_V6: ReadonlyArray<readonly [string, number, string, boolean]> = [
+  ['::', 128, 'the unspecified', false],
+  ['::1', 128, 'the loopback', false],
+  ['::ffff:0:0', 96, 'an IPv4-mapped', false],
+  ['fc00::', 7, 'a unique local (private, RFC 4193)', false],
+  ['fe80::', 10, 'a link-local', false],
+  ['fec0::', 10, 'a site-local (retired, RFC 3879)', false],
+  ['ff00::', 8, 'a multicast', false],
+  ['2001:db8::', 32, 'a documentation (RFC 3849)', true],
+  ['3fff::', 20, 'a documentation (RFC 9637)', true],
+  ['2001::', 32, 'a Teredo (RFC 4380)', false],
+  ['2001:2::', 48, 'a benchmarking (RFC 5180)', false],
+  ['2001:10::', 28, 'an ORCHID (RFC 4843)', false],
+  ['2001:20::', 28, 'an ORCHIDv2 (RFC 7343)', false],
+];
+
+type Rule = [list: BlockList, what: string, documentation: boolean];
 let rules: { v4: Rule[]; v6: Rule[]; global6: BlockList } | null = null;
 
-/** Address ranges a name server cannot use (IANA special-purpose registries, RFC 6890 and later). Built on first use. */
+/** The tables above as BlockLists. Built on first use. */
 function specialUse(): NonNullable<typeof rules> {
   if (rules) return rules;
-  const rule = (type: 'ipv4' | 'ipv6', net: string, bits: number, what: string): Rule => {
-    const b = new BlockList();
-    b.addSubnet(net, bits, type);
-    return [b, what];
-  };
-  const v4 = (net: string, bits: number, what: string) => rule('ipv4', net, bits, what);
-  const v6 = (net: string, bits: number, what: string) => rule('ipv6', net, bits, what);
+  const build = (type: 'ipv4' | 'ipv6', table: typeof SPECIAL_USE_V4): Rule[] =>
+    table.map(([net, bits, what, doc]) => {
+      const b = new BlockList();
+      b.addSubnet(net, bits, type);
+      return [b, what, doc];
+    });
   const global6 = new BlockList();
   global6.addSubnet('2000::', 3, 'ipv6');
-  rules = {
-    v4: [
-      v4('0.0.0.0', 32, 'the unspecified'),
-      v4('0.0.0.0', 8, 'a "this network" (RFC 791)'),
-      v4('10.0.0.0', 8, 'a private (RFC 1918)'),
-      v4('100.64.0.0', 10, 'a shared, carrier-grade NAT (RFC 6598)'),
-      v4('127.0.0.0', 8, 'a loopback'),
-      v4('169.254.0.0', 16, 'a link-local'),
-      v4('172.16.0.0', 12, 'a private (RFC 1918)'),
-      v4('192.0.0.0', 24, 'an IETF protocol assignment (RFC 6890)'),
-      v4('192.0.2.0', 24, 'a documentation (TEST-NET-1, RFC 5737)'),
-      v4('192.88.99.0', 24, 'a retired 6to4 relay (RFC 7526)'),
-      v4('192.168.0.0', 16, 'a private (RFC 1918)'),
-      v4('198.18.0.0', 15, 'a benchmarking (RFC 2544)'),
-      v4('198.51.100.0', 24, 'a documentation (TEST-NET-2, RFC 5737)'),
-      v4('203.0.113.0', 24, 'a documentation (TEST-NET-3, RFC 5737)'),
-      v4('224.0.0.0', 4, 'a multicast'),
-      v4('240.0.0.0', 4, 'a reserved (RFC 1112)'),
-    ],
-    v6: [
-      v6('::', 128, 'the unspecified'),
-      v6('::1', 128, 'the loopback'),
-      v6('::ffff:0:0', 96, 'an IPv4-mapped'),
-      v6('fc00::', 7, 'a unique local (private, RFC 4193)'),
-      v6('fe80::', 10, 'a link-local'),
-      v6('fec0::', 10, 'a site-local (retired, RFC 3879)'),
-      v6('ff00::', 8, 'a multicast'),
-      v6('2001:db8::', 32, 'a documentation (RFC 3849)'),
-      v6('3fff::', 20, 'a documentation (RFC 9637)'),
-      v6('2001::', 32, 'a Teredo (RFC 4380)'),
-      v6('2001:2::', 48, 'a benchmarking (RFC 5180)'),
-      v6('2001:10::', 28, 'an ORCHID (RFC 4843)'),
-      v6('2001:20::', 28, 'an ORCHIDv2 (RFC 7343)'),
-    ],
-    global6,
-  };
+  rules = { v4: build('ipv4', SPECIAL_USE_V4), v6: build('ipv6', SPECIAL_USE_V6), global6 };
   return rules;
 }
 
 /**
- * A name server's address: a public unicast address. Private, loopback, link-local, multicast,
- * documentation, benchmarking, reserved and unspecified addresses are refused here (the registry
- * refuses them too: 2306 "address … forbidden by rule for 192.0.2.0/24", measured on OT&E).
+ * A name server's address: a public unicast address, in canonical form. Private, loopback,
+ * link-local, multicast, documentation, benchmarking, reserved and unspecified addresses are
+ * refused here (the registry refuses them too: 2306 "address … forbidden by rule for
+ * 192.0.2.0/24", measured on OT&E). `{ documentation: true }` lets the documentation ranges
+ * (RFC 5737, RFC 3849, RFC 9637) through, for tests against a local fake registry only.
  */
-export function publicAddress(value: unknown, field = 'address'): string {
+export function publicAddress(value: unknown, field = 'address', opts: { documentation?: boolean } = {}): string {
   const { ip, version } = ipAddress(value, field);
   const r = specialUse();
   const type = version === 'v4' ? 'ipv4' : 'ipv6';
-  for (const [list, what] of version === 'v4' ? r.v4 : r.v6) {
+  for (const [list, what, doc] of version === 'v4' ? r.v4 : r.v6) {
+    if (doc && opts.documentation) continue;
     if (list.check(ip, type)) throw invalid(`${field} ${ip} is ${what} address; a name server needs a public address`);
   }
   if (version === 'v6' && !r.global6.check(ip, 'ipv6')) throw invalid(`${field} ${ip} is not a global unicast address (2000::/3); a name server needs a public address`);
@@ -277,8 +285,8 @@ export function publicAddress(value: unknown, field = 'address'): string {
 }
 
 /** Addresses (glue) to give a host: public unicast IPv4 or IPv6, at most 13. */
-export function hostAddresses(value: unknown, field = 'addrs'): string[] {
-  return list(value, field, publicAddress, { max: 13 });
+export function hostAddresses(value: unknown, field = 'addrs', opts: { documentation?: boolean } = {}): string[] {
+  return list(value, field, (x, f) => publicAddress(x, f, opts), { max: 13 });
 }
 
 function text(value: unknown, field: string, max: number, opts: { ascii: boolean; required: boolean }): string | null {

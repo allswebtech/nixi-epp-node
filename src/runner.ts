@@ -13,6 +13,8 @@ export interface Runner {
   fault(message: string): Error;
   readonly clientId: string;
   readonly contactIdPrefix: string;
+  /** Let documentation addresses through as glue (a test registry only; see NixiEppOptions). */
+  readonly allowDocumentationAddresses: boolean;
 }
 
 export function meta(res: Response): ResultMeta {

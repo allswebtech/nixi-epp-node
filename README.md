@@ -191,6 +191,8 @@ const client = new NixiEppClient({
   clTRIDPrefix: 'EXAMPLE',                 // start of every client transaction id
   contactIdPrefix: 'EX',                   // start of generated contact ids (generated in lower case, as the registry stores them)
   // caFile, host, port: overrides for tests or a proxy; a host override needs caFile.
+  // allowDocumentationAddresses: true lets RFC 5737 / RFC 3849 addresses through as glue, for a
+  // local test registry only (it needs host; the .IN Registry refuses them).
 });
 ```
 
@@ -328,7 +330,7 @@ await client.contact.delete('EX_C1');
 
 ### Hosts (name servers)
 
-A host inside `.in` or `.भारत` (an in-zone host, such as `ns1.example.in` for your `example.in`) needs at least one address, its glue: the registry refuses it without one (2308 "host … requires glue", measured on OT&E), and so does the library, before sending. A host outside them (`ns1.example.net`) takes no addresses. Addresses must be public unicast IPv4 or IPv6: the library refuses private, loopback, link-local, multicast, documentation (RFC 5737, RFC 3849), benchmarking, reserved and unspecified addresses, as the registry does (2306 "address 192.0.2.53 forbidden by rule for 192.0.2.0/24, Reserved for TEST-NET-1 RFC5737"). Addresses are compared and returned in canonical form: RFC 5952 for IPv6 (lower case, `::` for the longest run of zero groups, no leading zeros) and the dotted quad for IPv4. The registry writes IPv6 back with every group (`2400:1234:0:0:5:6:7:8` for `2400:1234::5:6:7:8`, measured on OT&E), so `host.info().addrs` and `setAddresses()` would otherwise see a change where there is none. In the lines below, `ipv4`, `ipv6` and `ipv4b` stand for your name servers' public addresses.
+A host inside `.in` or `.भारत` (an in-zone host, such as `ns1.example.in` for your `example.in`) needs at least one address, its glue: the registry refuses it without one (2308 "host … requires glue", measured on OT&E), and so does the library, before sending. A host outside them (`ns1.example.net`) takes no addresses. Addresses must be public unicast IPv4 or IPv6: the library refuses private, loopback, link-local, multicast, documentation (RFC 5737, RFC 3849), benchmarking, reserved and unspecified addresses, as the registry does (2306 "address 192.0.2.53 forbidden by rule for 192.0.2.0/24, Reserved for TEST-NET-1 RFC5737"). Addresses are compared and returned in canonical form: RFC 5952 for IPv6 (lower case, `::` for the longest run of zero groups, no leading zeros) and the dotted quad for IPv4. The registry writes IPv6 back with every group (`2001:db8:0:0:5:6:7:8` for `2001:db8::5:6:7:8`, measured on OT&E), so `host.info().addrs` and `setAddresses()` would otherwise see a change where there is none. In the lines below, `ipv4`, `ipv6` and `ipv4b` stand for your name servers' public addresses.
 
 ```js
 await client.host.check(['ns1.example.in']);
@@ -516,7 +518,8 @@ node test/ote/run.mjs        # or, in a full checkout: npm run test:ote
 | `NIXI_OTE_HOST`, `NIXI_OTE_PORT` | `epp.ote.nixiregistry.in`, `700` | Another host must have an `ote` label (or be `localhost`) and needs `NIXI_OTE_CA`. |
 | `NIXI_OTE_CA` | the bundled OT&E root | Server CA. One that holds the production root is refused. |
 | `NIXI_OTE_PREFIX` | `OTE` | Start of every contact id and clTRID (letters and digits, at most 8). |
-| `NIXI_OTE_OUT` | `./ote-report-<time>` | Folder for the report. |
+| `NIXI_OTE_OUT` | `<temp folder>/nixi-epp-ote-<time>` | Folder for the report, readable by you only; the path is printed at the start. It holds client ids, addresses and domain names, so keep it out of any repository (`.gitignore` here covers `ote-report-*/`). |
+| `NIXI_OTE_ALLOW_DOCUMENTATION_ADDRESSES` | off | `1` lets documentation glue through, only against a local registry (`localhost`): for the offline test of this suite. |
 | `NIXI_OTE_ONLY` | all | Comma list of scenario ids, e.g. `S07,S08`. What a scenario needs (contacts, a domain) is created for it. |
 | `NIXI_OTE_ALLOW_PASSWORD_CHANGE` | off | `1` runs S15, which changes account A's password and back. |
 | `NIXI_OTE_GLUE_IPV4`, `NIXI_OTE_GLUE_IPV6` | (unset: S05 is skipped) | Public addresses for the in-zone host of S05. The registry refuses documentation and other special-use addresses, and an in-zone host without glue. |

@@ -51,6 +51,7 @@ interface Resolved {
   logger: ((event: LogEvent) => void) | undefined;
   clTRIDPrefix: string;
   contactIdPrefix: string;
+  allowDocumentationAddresses: boolean;
 }
 
 function asConfig<T>(fn: () => T): T {
@@ -81,6 +82,10 @@ function resolve(o: NixiEppOptions): Resolved {
   if (o.port !== undefined && (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535)) throw new NixiEppError('config', 'port must be a whole number from 1 to 65535');
   if (o.logger !== undefined && typeof o.logger !== 'function') throw new NixiEppError('config', 'logger must be a function');
   if (o.timeouts !== undefined && (o.timeouts === null || typeof o.timeouts !== 'object')) throw new NixiEppError('config', 'timeouts must be an object { connect, read } in seconds');
+  if (o.allowDocumentationAddresses !== undefined && typeof o.allowDocumentationAddresses !== 'boolean') throw new NixiEppError('config', 'allowDocumentationAddresses must be true or false');
+  if (o.allowDocumentationAddresses && o.host === undefined) {
+    throw new NixiEppError('config', 'allowDocumentationAddresses is for a test registry: it needs host (and caFile), and the .IN Registry refuses documentation addresses anyway');
+  }
   return {
     environment: o.environment,
     clientId: asConfig(() => v.clientId(o.clientId)),
@@ -97,6 +102,7 @@ function resolve(o: NixiEppOptions): Resolved {
     logger: o.logger,
     clTRIDPrefix: asConfig(() => v.prefix(o.clTRIDPrefix ?? 'NIXI', 'clTRIDPrefix', 16)) || 'NIXI',
     contactIdPrefix: asConfig(() => v.prefix(o.contactIdPrefix ?? '', 'contactIdPrefix', 8)),
+    allowDocumentationAddresses: o.allowDocumentationAddresses === true,
   };
 }
 
@@ -140,6 +146,7 @@ export class NixiEppClient {
       fault: (message) => this.#fault(message),
       clientId: this.#o.clientId,
       contactIdPrefix: this.#o.contactIdPrefix,
+      allowDocumentationAddresses: this.#o.allowDocumentationAddresses,
     };
     this.domain = new DomainCommands(runner);
     this.contact = new ContactCommands(runner);

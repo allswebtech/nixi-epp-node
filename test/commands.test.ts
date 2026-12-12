@@ -15,7 +15,7 @@ let client: NixiEppClient;
 before(async () => {
   pki = makePki();
   fake = await FakeRegistry.start({ pki });
-  client = clientFor(fake, pki, { contactIdPrefix: 'EX' }).client;
+  client = clientFor(fake, pki, { contactIdPrefix: 'EX', allowDocumentationAddresses: true }).client;
   await client.connect();
 });
 after(async () => {
@@ -37,10 +37,13 @@ const contact = {
   email: 'person@example.in',
 };
 const ds = { keyTag: 12345, alg: 13, digestType: 2, digest: 'AB'.repeat(32) };
-/** Public addresses for glue (the library refuses documentation ranges, as OT&E does). */
-const GLUE4 = '1.2.3.4';
-const GLUE4B = '1.2.3.5';
-const GLUE6 = '2400:1234::10';
+/**
+ * Glue: documentation addresses (RFC 5737, RFC 3849), which the shared client lets through with
+ * allowDocumentationAddresses (a test registry only). The fake refuses 192.0.2.0/24, as OT&E does.
+ */
+const GLUE4 = '203.0.113.10';
+const GLUE4B = '203.0.113.11';
+const GLUE6 = '2001:db8::10';
 
 describe('contacts', () => {
   it('check → create (generated id) → info → update → delete', async () => {
@@ -108,13 +111,17 @@ describe('hosts', () => {
 
   it('a documentation or private address is refused before sending (OT&E answers 2306 for 192.0.2.0/24)', async () => {
     fake.seedDomain('glue-example.in');
+    const strict = clientFor(fake, pki).client;
+    await strict.connect();
     const before = fake.received.length;
-    await assert.rejects(client.host.create('ns1.glue-example.in', ['192.0.2.53']), /192\.0\.2\.53 is a documentation \(TEST-NET-1, RFC 5737\) address/);
-    await assert.rejects(client.host.create('ns1.glue-example.in', [GLUE4, '2001:db8::53']), /2001:db8::53 is a documentation \(RFC 3849\) address/);
-    await assert.rejects(client.host.create('ns1.glue-example.in', ['10.0.0.53']), /private/);
-    await assert.rejects(client.host.setAddresses('ns1.glue-example.in', ['127.0.0.1']), /loopback/);
-    await assert.rejects(client.host.update('ns1.glue-example.in', { add: { addrs: ['fe80::1'] } }), /link-local/);
+    await assert.rejects(strict.host.create('ns1.glue-example.in', ['192.0.2.53']), /192\.0\.2\.53 is a documentation \(TEST-NET-1, RFC 5737\) address/);
+    await assert.rejects(strict.host.create('ns1.glue-example.in', ['2001:db8::53']), /2001:db8::53 is a documentation \(RFC 3849\) address/);
+    await assert.rejects(strict.host.create('ns1.glue-example.in', ['10.0.0.53']), /private/);
+    await assert.rejects(strict.host.setAddresses('ns1.glue-example.in', ['127.0.0.1']), /loopback/);
+    await assert.rejects(strict.host.update('ns1.glue-example.in', { add: { addrs: ['fe80::1'] } }), /link-local/);
+    await assert.rejects(client.host.create('ns1.glue-example.in', ['10.0.0.53']), /private/, 'the test option lets documentation ranges through, nothing else');
     assert.equal(fake.received.length, before);
+    await strict.close();
   });
 
   it('a documentation address already on a host can still be removed', async () => {
@@ -150,25 +157,25 @@ describe('hosts', () => {
 
   it('addresses are compared and returned in canonical form (RFC 5952); OT&E writes IPv6 back expanded', async () => {
     fake.seedDomain('canon-example.in');
-    await client.host.create('ns1.canon-example.in', ['2400:1234:0000::5:6:7:8', GLUE4]);
+    await client.host.create('ns1.canon-example.in', ['2001:DB8:0000::5:6:7:8', GLUE4]);
     const raw = (await (async () => {
       const { client: c, events } = clientFor(fake, pki);
       await c.withSession((s) => s.host.info('ns1.canon-example.in'));
       return events.find((e) => e.command === 'host:info')!.response!;
     })());
-    assert.match(raw, /2400:1234:0:0:5:6:7:8/, 'the fake answers as OT&E does');
+    assert.match(raw, /2001:db8:0:0:5:6:7:8/, 'the fake answers as OT&E does');
     const info = await client.host.info('ns1.canon-example.in');
-    assert.deepEqual(info.addrs, ['2400:1234::5:6:7:8', GLUE4]);
+    assert.deepEqual(info.addrs, ['2001:db8::5:6:7:8', GLUE4]);
     // The same addresses in another spelling: nothing to change, nothing sent but the info.
     const from = fake.commands.length;
-    const same = await client.host.setAddresses('ns1.canon-example.in', ['2400:1234:0:0:5:6:7:8', GLUE4]);
+    const same = await client.host.setAddresses('ns1.canon-example.in', ['2001:db8:0:0:5:6:7:8', GLUE4]);
     assert.deepEqual([same.added, same.removed], [[], []]);
     assert.deepEqual(fake.commands.slice(from), ['host:info']);
     // A real change: the result lists canonical addresses.
-    const r = await client.host.setAddresses('ns1.canon-example.in', ['2400:1234:0:0:0:0:0:53']);
-    assert.deepEqual(r.added, ['2400:1234::53']);
-    assert.deepEqual(r.removed, ['2400:1234::5:6:7:8', GLUE4]);
-    assert.deepEqual((await client.host.info('ns1.canon-example.in')).addrs, ['2400:1234::53']);
+    const r = await client.host.setAddresses('ns1.canon-example.in', ['2001:db8:0:0:0:0:0:53']);
+    assert.deepEqual(r.added, ['2001:db8::53']);
+    assert.deepEqual(r.removed, ['2001:db8::5:6:7:8', GLUE4]);
+    assert.deepEqual((await client.host.info('ns1.canon-example.in')).addrs, ['2001:db8::53']);
   });
 
   it('ensure creates only the missing hosts', async () => {

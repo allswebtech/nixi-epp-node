@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -111,12 +111,34 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
     }
   });
 
+  it('without NIXI_OTE_OUT the report goes to the system temp folder, never into the repository', async () => {
+    const before = readdirSync(ROOT).filter((f) => f.startsWith('ote-report-'));
+    const r = await runSuite({ ...accountEnv(), NIXI_OTE_ONLY: 'S05' });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const dir = /report in (\S+)/.exec(r.stdout)?.[1];
+    assert.ok(dir && dir.startsWith(path.join(tmpdir(), 'nixi-epp-ote-')), `report folder ${dir}`);
+    try {
+      assert.ok(existsSync(path.join(dir, 'report.json')));
+      assert.equal(statSync(dir).mode & 0o777, 0o700, 'only the operator can read it');
+      assert.equal(statSync(path.join(dir, 'report.json')).mode & 0o777, 0o600);
+      assert.deepEqual(readdirSync(ROOT).filter((f) => f.startsWith('ote-report-')), before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('.gitignore covers a report folder written inside the repository', () => {
+    assert.match(readFileSync(path.join(ROOT, '.gitignore'), 'utf8'), /^ote-report-\*\/$/m);
+  });
+
   it('runs S01 to S16 and the cleanup, all steps pass, secrets masked', { timeout: 120_000 }, async () => {
     const r = await runSuite({
       ...accountEnv(),
-      NIXI_OTE_GLUE_IPV4: '1.2.3.4',
-      // Written expanded, as an operator might: the suite and the library compare canonical forms.
-      NIXI_OTE_GLUE_IPV6: '2400:1234:0:0:0:0:0:53',
+      // Documentation addresses (RFC 5737, RFC 3849), let through for the local fake only. The IPv6
+      // one is written expanded, as an operator might: the suite and the library compare canonical forms.
+      NIXI_OTE_ALLOW_DOCUMENTATION_ADDRESSES: '1',
+      NIXI_OTE_GLUE_IPV4: '203.0.113.53',
+      NIXI_OTE_GLUE_IPV6: '2001:db8:0:0:0:0:0:53',
       NIXI_OTE_PREFIX: 'OTE',
       NIXI_OTE_OUT: out,
       NIXI_OTE_IDLE_SECONDS: '8',

@@ -18,6 +18,7 @@ Planned as 1.0.0, the first release.
 - Host addresses: only public unicast IPv4 and IPv6 for glue (private, loopback, link-local, multicast, documentation, benchmarking, reserved and unspecified ranges refused before sending), and a host inside `.in` or `.भारत` needs at least one, so `host.create` and `setNameservers` refuse a missing in-zone host before sending.
 - Host addresses are compared and returned in canonical form (RFC 5952 for IPv6, dotted quad for IPv4), because the registry writes IPv6 back expanded.
 - Generated contact ids are lower case, as the registry stores them.
+- `allowDocumentationAddresses` option (needs `host`): lets RFC 5737 / RFC 3849 / RFC 9637 addresses through as glue, for tests against a local fake registry.
 - Contact commands: `check`, `info`, `create` (with generated ids), `update`, `delete`.
 - Host commands: `check`, `info`, `create`, `update`, `delete`, and the helpers `ensure` and `setAddresses`; a host that another worker creates between the check and the create counts as existing.
 - Poll: `request` and `ack`.

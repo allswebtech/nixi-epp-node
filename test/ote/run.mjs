@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { SocketAddress, isIP } from 'node:net';
+import { tmpdir } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -81,10 +82,13 @@ const READ_TIMEOUT = Number(env.NIXI_OTE_READ_TIMEOUT || 60);
 
 const started = new Date();
 const stamp = started.toISOString().replace(/[-:T]/g, '').slice(0, 14);
-const OUT = env.NIXI_OTE_OUT || path.resolve(`ote-report-${stamp}`);
-mkdirSync(OUT, { recursive: true });
+// The report holds client ids, addresses and domain names: outside the repository by default, and
+// readable by the operator only.
+const OUT = env.NIXI_OTE_OUT ? path.resolve(env.NIXI_OTE_OUT) : path.join(tmpdir(), `nixi-epp-ote-${stamp}`);
+mkdirSync(OUT, { recursive: true, mode: 0o700 });
+chmodSync(OUT, 0o700);
 const TRANSCRIPT = path.join(OUT, 'transcript.log');
-writeFileSync(TRANSCRIPT, '');
+writeFileSync(TRANSCRIPT, '', { mode: 0o600 });
 
 // ─── clients ───────────────────────────────────────────────────────────────
 function options(acc, over = {}) {
@@ -103,6 +107,8 @@ function options(acc, over = {}) {
   };
   if (acc.passphrase) o.passphrase = acc.passphrase;
   if (!defaultEndpoint) Object.assign(o, { host: HOST, port: PORT, caFile: CA });
+  // For the offline test against the local fake registry only: documentation glue (RFC 5737/3849).
+  if (LOCAL && env.NIXI_OTE_ALLOW_DOCUMENTATION_ADDRESSES === '1') o.allowDocumentationAddresses = true;
   else if (CA) o.caFile = CA;
   return o;
 }
@@ -658,7 +664,7 @@ if (!ONLY.size || ONLY.has('S15')) {
 report.finished = new Date().toISOString();
 report.peakSessions = peak;
 report.summary = { passed: steps.filter((s) => s.pass === true).length, failed: steps.filter((s) => s.pass === false).length, recorded: steps.filter((s) => s.pass === null).length, leftovers: report.leftovers.length };
-writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
 console.log(`\n${report.summary.passed} passed, ${report.summary.failed} failed, ${report.summary.recorded} recorded, ${report.summary.leftovers} left over. Report: ${path.join(OUT, 'report.json')}`);
 for (const l of report.leftovers) console.log(`left over: ${l}`);
 process.exit(report.summary.failed ? 1 : 0);

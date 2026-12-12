@@ -32,6 +32,11 @@ export interface NixiEppOptions {
   timeouts?: Timeouts;
   /** Receives masked XML and timings. Never receives a password, auth code or key. */
   logger?: (event: LogEvent) => void;
+  /**
+   * Let documentation addresses (RFC 5737, RFC 3849, RFC 9637) through as host glue. For tests
+   * against a local fake registry only: it needs `host`, and the .IN Registry refuses them.
+   */
+  allowDocumentationAddresses?: boolean;
   /** Start of every clTRID (letters and digits, at most 16). Default `NIXI`. */
   clTRIDPrefix?: string;
   /** Start of generated contact ids, e.g. the prefix the registry assigned you (letters and digits, at most 8). */
