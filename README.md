@@ -477,7 +477,7 @@ One client keeps one session: log in once, then send as many commands as you nee
 
 | Measure | Result |
 |---|---|
-| Package (`npm pack`) | 103.7 kB tarball, 338 kB unpacked, 22 files, no dependencies |
+| Package (`npm pack`) | 104.7 kB tarball, 341 kB unpacked, 22 files, no dependencies |
 | Cold `require()` / `import()` in a fresh process | 4.7 ms / 6.3 ms |
 | Connect + TLS + greeting + login (local) | 15 ms |
 | 1,000 `domain:check` commands on one session | median 0.083 ms, p95 0.174 ms, p99 0.249 ms per command (10,000 commands/s) |
