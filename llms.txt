@@ -33,6 +33,8 @@ await client.withSession(async (c) => {
 
 Other methods: `connect`, `close`, `hello`, `health`, `changePassword(newPassword)` (login with `<newPW>`); `domain.update`, `delete`, `transferQuery`, `transferApprove`, `transferReject`, `transferCancel`, `restore`, `restoreReport`, `setContacts` (exact contacts per role), `getAuthCode`, `resetAuthCode`, `isOurs(name, { registrant, createdAfter })` (after a create timed out and its retry got 2302); `contact.check`, `info`, `update`, `delete`; `host.check`, `info`, `create`, `update`, `delete`, `setAddresses`; `poll.ack`; `checkCredentials(options)` for an offline certificate report; `generateAuthCode()`, `generateContactId(prefix)`.
 
+Live check on your own OT&E accounts: `npm run test:ote` (or `node test/ote/run.mjs` next to a built `dist/`), configured with `NIXI_OTE_*` variables; it refuses production and writes `report.json` and a masked transcript.
+
 ## Docs
 
 - [README](https://github.com/allswebtech/nixi-epp-node#readme): step by step from zero (CSR, console, which file, IP whitelist, OT&E, production), every command, errors, troubleshooting, FAQ

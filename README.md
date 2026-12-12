@@ -27,6 +27,7 @@ A PHP library with the same API exists too: [allswebtech/nixi-epp-php](https://g
 - [Troubleshooting](#troubleshooting)
 - [Security notes](#security-notes)
 - [Performance](#performance)
+- [OT&E live suite](#ote-live-suite)
 - [FAQ](#faq)
 - [Related](#related)
 - [Contributing](#contributing) · [License](#license)
@@ -141,7 +142,7 @@ The registry accepts EPP connections only from whitelisted IP addresses. Find th
 
 ### 6. Start with OT&E
 
-OT&E (Operational Test and Evaluation) is the registry's test environment: same commands, no real domains, no charges. Use `environment: 'ote'` with your OT&E client ID, password and certificate. The library connects to `epp.ote.nixiregistry.in:700` and verifies it against the bundled OT&E root CA.
+OT&E (Operational Test and Evaluation) is the registry's test environment: same commands, no real domains, no charges. Use `environment: 'ote'` with your OT&E client ID, password and certificate. The library connects to `epp.ote.nixiregistry.in:700` and verifies it against the bundled OT&E root CA. To try every command on your OT&E account in one run, use the [OT&E live suite](#ote-live-suite).
 
 ### 7. First connect and hello
 
@@ -463,12 +464,78 @@ One client keeps one session: log in once, then send as many commands as you nee
 
 | Measure | Result |
 |---|---|
-| Package (`npm pack`) | 92.1 kB tarball, 303 kB unpacked, 22 files, no dependencies |
-| Cold `require()` / `import()` in a fresh process | 4.4 ms / 5.9 ms |
+| Package (`npm pack`) | 99.6 kB tarball, 326 kB unpacked, 22 files, no dependencies |
+| Cold `require()` / `import()` in a fresh process | 4.6 ms / 6.0 ms |
 | Connect + TLS + greeting + login (local) | 15 ms |
-| 1,000 `domain:check` commands on one session | median 0.081 ms, p95 0.151 ms, p99 0.237 ms per command (10,700 commands/s) |
+| 1,000 `domain:check` commands on one session | median 0.082 ms, p95 0.154 ms, p99 0.235 ms per command (10,500 commands/s) |
 
 These numbers are the library's own overhead. Against the real registry, the network round trip and the registry's rate limiting decide the speed.
+
+## OT&E live suite
+
+An opt-in script that runs every command against **your own OT&E account** and writes a report: a way to see how the registry answers before you go live, and the proof this library was checked against. It never runs in CI and refuses to start against production.
+
+**What you need:** two OT&E registrar accounts (A and B, for the transfer scenarios), each with its client certificate and key, on a machine whose IP address the registry has whitelisted for OT&E, with Node.js 20 or newer. The machine needs no npm and no internet access beyond the registry.
+
+**1. Build, where npm works:**
+
+```sh
+git clone https://github.com/allswebtech/nixi-epp-node.git && cd nixi-epp-node
+npm ci && npm run build
+tar czf nixi-epp-ote.tgz dist test/ote/run.mjs   # the suite loads ../../dist/index.mjs
+```
+
+**2. Run, on the whitelisted machine** (unpack it anywhere; a plain Node.js binary is enough):
+
+```sh
+tar xzf nixi-epp-ote.tgz
+export NIXI_OTE_A_CLIENT_ID=example_in NIXI_OTE_A_PASSWORD='…' \
+       NIXI_OTE_A_CERT=/etc/nixi-epp/ote-a.crt NIXI_OTE_A_KEY=/etc/nixi-epp/ote-a.key
+export NIXI_OTE_B_CLIENT_ID=example2_in NIXI_OTE_B_PASSWORD='…' \
+       NIXI_OTE_B_CERT=/etc/nixi-epp/ote-b.crt NIXI_OTE_B_KEY=/etc/nixi-epp/ote-b.key
+node test/ote/run.mjs        # or, in a full checkout: npm run test:ote
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NIXI_OTE_A_CLIENT_ID`, `_PASSWORD`, `_CERT`, `_KEY`, `_PASSPHRASE` | (required; passphrase optional) | Account A. Certificate and key: a file path, PEM text or base64-encoded PEM. |
+| `NIXI_OTE_B_…` | (required) | The same five for account B. |
+| `NIXI_OTE_HOST`, `NIXI_OTE_PORT` | `epp.ote.nixiregistry.in`, `700` | Another host must have an `ote` label (or be `localhost`) and needs `NIXI_OTE_CA`. |
+| `NIXI_OTE_CA` | the bundled OT&E root | Server CA. One that holds the production root is refused. |
+| `NIXI_OTE_PREFIX` | `OTE` | Start of every contact id and clTRID (letters and digits, at most 8). |
+| `NIXI_OTE_OUT` | `./ote-report-<time>` | Folder for the report. |
+| `NIXI_OTE_ONLY` | all | Comma list of scenario ids, e.g. `S07,S08`. What a scenario needs (contacts, a domain) is created for it. |
+| `NIXI_OTE_ALLOW_PASSWORD_CHANGE` | off | `1` runs S15, which changes account A's password and back. |
+| `NIXI_OTE_IDN_TABLE` | `hi` | IDN table id for the S13 create; use the one the registry lists for your script. |
+| `NIXI_OTE_IDLE_SECONDS` | `45` | How long S14 waits for the registry to close an idle session (the guide says 30 s). |
+| `NIXI_OTE_TRANSFER_WAIT` | `0` | Seconds S08 waits for the registry to approve a transfer when A cannot approve it. |
+| `NIXI_OTE_READ_TIMEOUT` | `60` | Seconds per answer. |
+
+**What it runs** (names like `ote-<time>-<n>.in` and one `.co.in`; never a real name):
+
+| Id | Scenario |
+|---|---|
+| S01 | Greeting, login of A and B, hello, logout; the greeting is recorded. |
+| S02 | Contact create, check, info, update (address, phone), delete of an unused one. |
+| S03 | Domain check: one free name, one taken, one invalid (refused by the library). |
+| S04 | Domain create (1 year, contacts, 2 name servers), info with and without authInfo; B reads it without, with a wrong and with the right authInfo; a `.co.in` without name servers. |
+| S05 | An in-zone host with IPv4 and IPv6, info, new addresses, used as a name server. |
+| S06 | Name servers to an exact set, transfer lock on and off, a contact change, a new auth code; each proven by an info. |
+| S07 | Renew 1 year with the right curExpDate, again with the old one (must be refused: this is what makes a repeated renew harmless), then 2 years. |
+| S08 | Transfer from A to B: a wrong auth code, a request, query, reject, request again, approve (or the registry's own approval), B's info, A's info after it left; B cancels a request on another domain. |
+| S09 | Poll A and B until empty, acknowledging each message. |
+| S10 | Delete inside add grace (purged at once?), delete after a renew, RGP restore and the report when needed. |
+| S11 | Fee checks for create, renew, transfer and restore, when fee-0.7 is offered. |
+| S12 | A DS record added, shown by info, removed. |
+| S13 | An IDN create (Devanagari) and its info. |
+| S14 | A second and third session on A at the same time; an idle session closed by the registry (after how long). Never more than 4 sessions at once. |
+| S16 | One login of B with a wrong password (exactly one attempt). |
+| cleanup | Every domain, host and contact the run created, on both accounts. |
+| S15 | Last, only with `NIXI_OTE_ALLOW_PASSWORD_CHANGE=1`: A's password changed with `<newPW>`, login with the new one, changed back, login with the original. |
+
+**What you get:** `report.json` (every step with its id, command, what was expected, the EPP code, message, reason, milliseconds and pass, fail or recorded), `transcript.log` (every command and answer, with passwords and auth codes masked) and the summary on screen. The exit code is 0 when every checked step passed, 1 when one failed, 2 when the configuration was refused. A contact of a domain that is now `pendingDelete` cannot be deleted until the registry purges the domain: the report lists such leftovers.
+
+If S15 fails midway, the script says which password is in force. When the temporary one is, it is in `password-recovery.txt` in the report folder (readable by you only); the file is emptied once the original password is back.
 
 ## FAQ
 

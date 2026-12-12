@@ -24,5 +24,6 @@ Planned as 1.0.0, the first release.
 - One error class, `NixiEppError`, with `kind` and `retryable`, and `isNixiEppError()`.
 - Bundled server root CAs of the registry (production and OT&E, valid to 4 March 2031).
 - ESM and CommonJS builds with TypeScript types; no runtime dependencies.
+- The OT&E live suite (`npm run test:ote`, or `node test/ote/run.mjs` next to a built `dist/`): opt-in scenarios S01 to S16 against a registrar's own OT&E accounts, with a JSON report and a masked transcript. It refuses to start against production.
 
 [Unreleased]: https://github.com/allswebtech/nixi-epp-node/commits/main
