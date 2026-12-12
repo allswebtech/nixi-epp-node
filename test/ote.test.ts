@@ -144,7 +144,9 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
     assert.equal(byId('S13.1').code, 2004, '.in refuses table hi');
     assert.equal(byId('S13.3').pass, true, '.भारत takes table hi');
     assert.equal(byId('S13.3i').pass, true, 'uname from the A-label');
-    assert.ok(['S13.2', 'S13.4', 'S13.5'].every((id) => report.steps.some((s) => s.id === id)), 'the recorded IDN cases ran');
+    assert.equal(byId('S13.4').code, 2004, '.in without the idn extension is refused');
+    assert.equal(byId('S13.5').code, 2004, '.भारत without the idn extension is refused');
+    assert.ok(report.steps.some((s) => s.id === 'S13.2'), 'the .भारत check ran');
     assert.equal(byId('S08.4').code, 2202);
     assert.equal(byId('S08.5').code, 1001);
     assert.equal(byId('S08.12').pass, true, 'B sponsors the domain after the approval');

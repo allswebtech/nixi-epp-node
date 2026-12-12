@@ -407,7 +407,7 @@ describe('domains', () => {
     const err = await client.domain.create({ name: 'हिंदी-परीक्षा.in', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} }).catch((e: unknown) => e);
     assert.ok(isNixiEppError(err) && err.eppCode === 2004, String(err));
     assert.deepEqual(err.reasons, ['idn table hin_deva invalid for this tld']);
-    assert.match(err.message, /does not take this IDN table for this TLD.*create without idnTable/);
+    assert.match(err.message, /does not take this IDN table for this TLD.*#does-it-support-internationalised-idn-domain-names$/);
   });
 
   it('IDN: Devanagari digits in a .भारत label are refused for table hin_deva (OT&E)', async () => {
@@ -415,12 +415,15 @@ describe('domains', () => {
     assert.ok(isNixiEppError(err) && /invalid idn .* for table hin_deva/.test(err.reasons.join(' ')), String(err));
   });
 
-  it('IDN without idnTable sends no idn extension; idnTable on an ASCII name is refused before sending', async () => {
+  it('IDN without idnTable is sent without the extension (not refused locally); .in answers 2004 "idn_table required for idn" (OT&E)', async () => {
     const from = fake.received.length;
-    await client.domain.create({ name: 'বাংলা.in', registrant: 'EX_REG1', contacts: {} }).catch(() => undefined);
+    const err = await client.domain.create({ name: 'বাংলা.in', registrant: 'EX_REG1', contacts: {} }).catch((e: unknown) => e);
     const sent = fake.received.slice(from).find((x) => x.includes('<domain:create'))!;
     assert.match(sent, /<domain:name>xn--/);
     assert.doesNotMatch(sent, /idn:data/);
+    assert.ok(isNixiEppError(err) && err.eppCode === 2004, String(err));
+    assert.deepEqual(err.reasons, ['idn_table required for idn']);
+    assert.match(err.message, /needs the idn extension for this name: pass idnTable\. .*#does-it-support-internationalised-idn-domain-names$/);
     const before = fake.received.length;
     await assert.rejects(client.domain.create({ name: 'ascii-only.in', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} }), /only for an internationalised name/);
     assert.equal(fake.received.length, before);

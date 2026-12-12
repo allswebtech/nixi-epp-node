@@ -525,9 +525,8 @@ export class FakeRegistry {
           const uname = textOf(idnData, NS.idn, 'uname') ?? '';
           if (/[\u0966-\u096F]/.test(uname)) throw new Refusal(2004, `invalid idn ${uname} for table ${IDN_TABLE_NAMES[table] ?? table}`);
         } else if (n.split('.').some((l) => l.startsWith('xn--'))) {
-          // NOT measured yet: an IDN without <idn:data>. The fake refuses it, as the draft allows
-          // (draft-ietf-eppext-idnmap §3.2.1); S13 of the OT&E suite records the real answer.
-          throw new Refusal(2003, 'IDN table is required for an internationalised name');
+          // Measured on OT&E for .in and .भारत (12 Dec 2026).
+          throw new Refusal(2004, 'idn_table required for idn');
         }
         const premium = this.premium.get(n);
         const fc = fee('create');

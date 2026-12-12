@@ -254,7 +254,7 @@ await client.domain.update('example.in', {
 await client.domain.delete('example.in');
 ```
 
-Internationalised names (IDN), under `.in` and under `.भारत`: pass the Unicode form or the A-label. The library converts it with Node's built-in `domainToASCII`, sends the A-label, and returns both forms: `name` (A-label) and `uname` (Unicode). `uname` is always computed from the A-label, because the registry echoes U-labels garbled. With `idnTable`, a create also sends the registry's idn-1.0 extension (the table and the U-label); without it, no extension is sent. What the registry takes differs by TLD, as [measured on OT&E](#does-it-support-internationalised-idn-domains-and-भारत).
+Internationalised names (IDN), under `.in` and under `.भारत`: pass the Unicode form or the A-label. The library converts it with Node's built-in `domainToASCII`, sends the A-label, and returns both forms: `name` (A-label) and `uname` (Unicode). `uname` is always computed from the A-label, because the registry echoes U-labels garbled. With `idnTable`, a create also sends the registry's idn-1.0 extension (the table and the U-label); without it, no extension is sent. What the registry takes differs by TLD, as [measured on OT&E](#does-it-support-internationalised-idn-domain-names).
 
 ```js
 const idn = await client.domain.create({ name: 'परीक्षा.भारत', idnTable: 'hi', registrant: 'ex_c1', contacts: { admin: 'ex_c1', tech: 'ex_c1', billing: 'ex_c1' } });
@@ -450,7 +450,7 @@ async function register(client, input) {
 
 **EPP 2308 "domain creation request references a nonexistent IDN table".** The `idnTable` is not one the registry knows. Use the IDN table identifier the registry publishes for the name's script or language.
 
-**EPP 2004 "idn table hin_deva invalid for this tld".** The registry knows the table but not for this TLD: on OT&E, `.in` refused table `hi` (which the registry calls `hin_deva`), while `.भारत` took it. See [the IDN FAQ](#does-it-support-internationalised-idn-domains-and-भारत). "invalid idn … for table hin_deva" means a character of the label is not in the table, for example Devanagari digits.
+**EPP 2004 "idn table hin_deva invalid for this tld" or "idn_table required for idn".** The registry knows the table but not for this TLD, or it needs a table: on OT&E, `.in` gave the first answer with table `hi` (which the registry calls `hin_deva`) and the second without a table, while `.भारत` took table `hi`. See [the IDN FAQ](#does-it-support-internationalised-idn-domain-names). "invalid idn … for table hin_deva" means a character of the label is not in the table, for example Devanagari digits.
 
 **EPP 2306 "address … forbidden by rule for 192.0.2.0/24".** The address is a documentation or other special-use address. The library refuses these before sending (`validation`); use the name server's public address.
 
@@ -541,7 +541,7 @@ node test/ote/run.mjs        # or, in a full checkout: npm run test:ote
 | S10 | Delete inside add grace (purged at once?), delete after a renew, RGP restore and the report when needed. |
 | S11 | Fee checks for create, renew, transfer and restore, when fee-0.7 is offered. |
 | S12 | A DS record added, shown by info, removed. |
-| S13 | IDN, Devanagari letters only: `.in` with the table (refused on OT&E), a check and a create with the table on `.भारत` and its info, then `.in` (S13.4) and `.भारत` (S13.5) without the idn extension, recorded. |
+| S13 | IDN, Devanagari letters only: `.in` with the table (S13.1, 2004 expected), a check and a create with the table on `.भारत` and its info (S13.2, S13.3), and both TLDs without the idn extension (S13.4, S13.5, 2004 expected). |
 | S14 | A second and third session on A at the same time; an idle session closed by the registry (after how long). Never more than 4 sessions at once. |
 | S16 | One login of B with a wrong password (exactly one attempt). |
 | cleanup | Every domain, host and contact the run created, on both accounts. |
@@ -589,16 +589,16 @@ The registry allows at most 10 sessions per registrar at the same time. Reuse on
 
 The registry ends a session after 30 seconds without a command (30.1 s measured on OT&E). Call `hello()` every 20 seconds in a long-running worker, or open a session per batch with `withSession()`. If the registry closed the session, the next command fails with a clear `protocol` error; call `close()` and `connect()` again.
 
-### Does it support internationalised (IDN) domains and .भारत?
+### Does it support internationalised (IDN) domain names?
 
 Yes, for names under `.in` and under `.भारत` (A-label `xn--h2brj9c`). Pass the Unicode form (`परीक्षा.भारत`) or the A-label; the library converts and checks it, sends the idn-1.0 extension only when you give `idnTable`, and returns both forms (`name` and `uname`, the latter computed from the A-label). Other TLDs, including the other Indian IDN TLDs, are refused. What the registry takes, measured on OT&E on 12 Dec 2026:
 
-| TLD | Create with the idn extension (table `hi`) | Create without the extension |
+| TLD | Create with the idn extension, table `hi` | Create without the idn extension |
 |---|---|---|
-| `.in` | Refused: 2004 "idn table hin_deva invalid for this tld" | Not measured yet (S13.4 of the [OT&E live suite](#ote-live-suite) records it) |
-| `.भारत` | Accepted for Devanagari letters; Devanagari digits in the label are refused ("invalid idn … for table hin_deva") | Not measured yet (S13.5) |
+| `.भारत` | 1000, and `domain.info` works. Devanagari letters only: a label with Devanagari digits is refused ("invalid idn … for table hin_deva"). | 2004 "idn_table required for idn" |
+| `.in` | 2004 "idn table hin_deva invalid for this tld" | 2004 "idn_table required for idn" |
 
-The registry echoes U-labels garbled, so do not read the Unicode form from its answers: use `uname`.
+So on OT&E no `.in` IDN could be created with the table `hi`, nor without a table. The library still sends a `.in` IDN create as you give it, because another table may exist; the error message of either refusal links to this answer. The registry calls table `hi` hin_deva. It echoes U-labels garbled, so do not read the Unicode form from its answers: use `uname`.
 
 ### Can I use it from PHP or WHMCS?
 

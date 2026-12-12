@@ -31,6 +31,8 @@ import type { Environment, Greeting, HealthReport, LogEvent, NixiEppOptions, Res
 import * as v from './validate.js';
 
 const DEFAULT_CONNECT_S = 10;
+/** The README answer on which IDN names the registry takes, per TLD (measured on OT&E). */
+const IDN_FAQ = 'https://github.com/allswebtech/nixi-epp-node#does-it-support-internationalised-idn-domain-names';
 const DEFAULT_READ_S = 30;
 
 interface Resolved {
@@ -523,8 +525,14 @@ export class NixiEppClient {
         details,
       );
     }
-    if (command === 'domain:create' && code === 2004 && reasons.some((r) => /idn table .* invalid for this tld/i.test(r))) {
-      return new NixiEppError('command', `${command}: ${base}. The registry does not take this IDN table for this TLD (on OT&E, .in refused table "hi"): create without idnTable, or use a table the registry lists for the TLD.`, details);
+    if (command === 'domain:create' && code === 2004 && reasons.some((r) => /idn table .* invalid for this tld|idn_table required for idn/i.test(r))) {
+      // Measured on OT&E (12 Dec 2026): .in answers both; .भारत takes table "hi" and needs a table.
+      const required = reasons.some((r) => /idn_table required/i.test(r));
+      return new NixiEppError(
+        'command',
+        `${command}: ${base}. ${required ? 'The registry needs the idn extension for this name: pass idnTable.' : 'The registry does not take this IDN table for this TLD: use a table it lists for the TLD.'} What the registry takes per TLD: ${IDN_FAQ}`,
+        details,
+      );
     }
     return new NixiEppError('command', `${command}: ${base}`, details);
   }

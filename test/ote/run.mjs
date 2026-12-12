@@ -522,10 +522,12 @@ S.S13 = async () => {
     if (b.res) await step('S13.3i', 'domain:info .भारत', { ok: true, check: sameName(bharat) }, () => c.domain.info(bharat));
   }
   const onIn = `परीक्षा${tail}.in`;
-  const a = keep(await step('S13.4', 'domain:create .in, Unicode label, no idn extension', { record: true }, () => c.domain.create({ name: onIn, ...roles })));
+  // Measured by the PHP suite on OT&E: 2004 "idn_table required for idn".
+  const a = keep(await step('S13.4', 'domain:create .in, Unicode label, no idn extension', { refused: [2004] }, () => c.domain.create({ name: onIn, ...roles })));
   if (a.res) await step('S13.4i', 'domain:info .in IDN', { record: true }, () => c.domain.info(onIn));
   const bare = `परीक्षा${tail}ख.भारत`;
-  const nb = keep(await step('S13.5', 'domain:create .भारत, no idn extension', { record: true }, () => c.domain.create({ name: bare, ...roles })));
+  // Measured on OT&E (run 2): 2004 "idn_table required for idn".
+  const nb = keep(await step('S13.5', 'domain:create .भारत, no idn extension', { refused: [2004] }, () => c.domain.create({ name: bare, ...roles })));
   if (nb.res) await step('S13.5i', 'domain:info .भारत (no extension)', { record: true }, () => c.domain.info(bare));
 };
 
