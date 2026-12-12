@@ -23,10 +23,10 @@ export function hello(): string {
   return `${HEAD}<hello/></epp>`;
 }
 
-export function login(args: { clID: string; pw: string; objURIs: readonly string[]; extURIs: readonly string[] }, clTRID: string): string {
+export function login(args: { clID: string; pw: string; newPW?: string; objURIs: readonly string[]; extURIs: readonly string[] }, clTRID: string): string {
   const ext = args.extURIs.length ? `<svcExtension>${each('extURI', args.extURIs)}</svcExtension>` : '';
   return command(
-    `<login>${t('clID', args.clID)}${t('pw', args.pw)}<options><version>1.0</version><lang>en</lang></options><svcs>${each('objURI', args.objURIs)}${ext}</svcs></login>`,
+    `<login>${t('clID', args.clID)}${t('pw', args.pw)}${args.newPW !== undefined ? t('newPW', args.newPW) : ''}<options><version>1.0</version><lang>en</lang></options><svcs>${each('objURI', args.objURIs)}${ext}</svcs></login>`,
     clTRID,
   );
 }

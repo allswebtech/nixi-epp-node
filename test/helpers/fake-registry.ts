@@ -170,6 +170,8 @@ export class FakeRegistry {
   /** Logins seen, for "did it log out / did it send anything after the fault". */
   logins = 0;
   logouts = 0;
+  /** The registrar's EPP password; a login with <newPW> changes it. */
+  password = PASSWORD;
 
   private constructor(opts: FakeOptions) {
     this.extURIs = opts.extURIs ?? DEFAULT_EXT;
@@ -668,8 +670,11 @@ export class FakeRegistry {
       setImmediate(() => s.socket.end());
       return this.response(2502, clTRID);
     }
-    if (clID !== CLIENT_ID || pw !== PASSWORD) return this.response(2200, clTRID);
+    if (clID !== CLIENT_ID || pw !== this.password) return this.response(2200, clTRID);
+    const newPW = textOf(op, NS.epp, 'newPW');
+    if (newPW !== null && (newPW.length < 6 || newPW.length > 16)) return this.response(2005, clTRID, '', '', 'newPW must be 6 to 16 characters');
     if (s.peerCN !== clID) return this.response(2200, clTRID, '', '', undefined, 'clID provided does not match certificate commonName field');
+    if (newPW !== null) this.password = newPW;
     s.clID = clID;
     s.ext = new Set(children(child(child(op, NS.epp, 'svcs'), NS.epp, 'svcExtension'), NS.epp, 'extURI').map((e) => e.text.trim()));
     this.logins++;

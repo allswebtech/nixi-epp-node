@@ -30,7 +30,7 @@ await client.withSession(async (c) => {
 });
 ```
 
-Other methods: `connect`, `close`, `hello`, `health`; `domain.update`, `delete`, `transferQuery`, `transferApprove`, `transferReject`, `transferCancel`, `restore`, `restoreReport`, `setContacts`, `getAuthCode`, `resetAuthCode`; `contact.check`, `info`, `update`, `delete`; `host.check`, `info`, `create`, `update`, `delete`, `setAddresses`; `poll.ack`; `checkCredentials(options)` for an offline certificate report; `generateAuthCode()`, `generateContactId(prefix)`.
+Other methods: `connect`, `close`, `hello`, `health`, `changePassword(newPassword)` (login with `<newPW>`); `domain.update`, `delete`, `transferQuery`, `transferApprove`, `transferReject`, `transferCancel`, `restore`, `restoreReport`, `setContacts`, `getAuthCode`, `resetAuthCode`; `contact.check`, `info`, `update`, `delete`; `host.check`, `info`, `create`, `update`, `delete`, `setAddresses`; `poll.ack`; `checkCredentials(options)` for an offline certificate report; `generateAuthCode()`, `generateContactId(prefix)`.
 
 ## Docs
 

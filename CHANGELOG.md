@@ -12,6 +12,8 @@ Planned as 1.0.0, the first release.
 
 - Internationalised names under `.in`: Unicode input converted with `node:url` `domainToASCII`, the idn-1.0 extension on create (`idnTable`), `uname` (Unicode form) in every domain result and `idnTable` in `domain.info`. Names outside `.in`, such as `.भारत`, are refused: the registry's guide documents `.in` names only.
 
+- `client.changePassword(newPassword)`: changes the EPP password with `<newPW>` at login (RFC 5730 §2.9.1.1), masked in logs and errors like the password.
+
 ### Changed
 
 - An answer without a clTRID now ends the session like a wrong one: the library always sends a clTRID, and every answer in the registry's guide echoes it.

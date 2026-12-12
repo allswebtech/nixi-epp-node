@@ -201,6 +201,7 @@ The constructor only checks the options; it reads no file and opens no connectio
 | `await client.close()` | Logs out (when the session is in step) and closes. Never throws; safe to call twice. |
 | `await client.withSession(async (c) => …)` | `connect()`, your function, then `close()`, even when your function throws. |
 | `await client.hello()` | EPP hello: returns the greeting and keeps an idle session open. |
+| `await client.changePassword(newPassword)` | Changes the EPP password (login with `<newPW>`, RFC 5730). An open session is logged out first; the new session stays open and later logins use the new password. 6 to 16 characters. |
 | `await client.health()` | Greeting plus `connectMs`, `loginMs`, `helloMs`, `totalMs`; opens and closes a session if none is open. |
 | `client.connected`, `client.greeting`, `client.extensions` | State of the current session. |
 
@@ -418,6 +419,8 @@ try {
 
 **`command`: EPP 2502 "Session limit exceeded".** The registry allows at most 10 sessions per registrar. Close sessions you do not use (`close()`), reuse one client for many commands, and check other processes that log in with the same client ID.
 
+**Changing the EPP password.** Call `client.changePassword('New-Pass-123')`, then store the new password where your configuration reads it. If the call fails with `timeout`, `transport` or `protocol`, the registry may or may not have changed it: the next `connect()` with the old password tells you (EPP 2200 means the new one is in force).
+
 **"password is longer than 16 characters".** EPP allows 6 to 16 characters, and the .IN Registry does not offer the Login Security extension (RFC 8807) that longer passwords need. Set a password of 6 to 16 characters in the registry console.
 
 **EPP 2005 "string contains non-ASCII characters".** The international postal address takes printable ASCII only. The library refuses such contact data before sending and names the field; transliterate it (for example `Café` to `Cafe`).
@@ -443,7 +446,7 @@ One client keeps one session: log in once, then send as many commands as you nee
 
 | Measure | Result |
 |---|---|
-| Package (`npm pack`) | 89.1 kB tarball, 292 kB unpacked, 22 files, no dependencies |
+| Package (`npm pack`) | 92.1 kB tarball, 303 kB unpacked, 22 files, no dependencies |
 | Cold `require()` / `import()` in a fresh process | 4.4 ms / 5.9 ms |
 | Connect + TLS + greeting + login (local) | 15 ms |
 | 1,000 `domain:check` commands on one session | median 0.081 ms, p95 0.151 ms, p99 0.237 ms per command (10,700 commands/s) |

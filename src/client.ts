@@ -22,8 +22,8 @@ import { maskText, maskXml, secretsInXml } from './mask.js';
 import { DEFAULT_PORT, EXTENSION_URIS, HOSTS, OBJECT_URIS } from './namespaces.js';
 import { ProtocolError, parseGreeting, parseResponse, type Response } from './parse.js';
 import { PollCommands } from './poll.js';
-import type { Runner } from './runner.js';
-import type { Environment, Greeting, HealthReport, LogEvent, NixiEppOptions } from './types.js';
+import { meta, type Runner } from './runner.js';
+import type { Environment, Greeting, HealthReport, LogEvent, NixiEppOptions, ResultMeta } from './types.js';
 import * as v from './validate.js';
 
 const DEFAULT_CONNECT_S = 10;
@@ -116,6 +116,7 @@ export class NixiEppClient {
   #dead: NixiEppError | null = null;
   #tail: Promise<unknown> = Promise.resolve();
   #timings = { connectMs: 0, loginMs: 0, loginCode: 0 };
+  #loginMeta: ResultMeta | null = null;
 
   /** Checks the options only; nothing is read or connected until `connect()`. */
   constructor(options: NixiEppOptions) {
@@ -171,6 +172,30 @@ export class NixiEppClient {
     } finally {
       await this.close();
     }
+  }
+
+  /**
+   * Change the EPP password: logs in with `<newPW>` (RFC 5730 §2.9.1.1). An open session is logged
+   * out first; the new session stays open, and every later login uses the new password. The new
+   * password follows the same rules (6 to 16 characters; the registry has no loginSec).
+   */
+  async changePassword(newPassword: string): Promise<ResultMeta> {
+    const next = v.password(newPassword, 'newPassword');
+    if (next === this.#o.password) throw new NixiEppError('validation', 'newPassword must differ from the current password');
+    return this.#exclusive(async () => {
+      await this.#close();
+      if (!this.#secrets.includes(next)) this.#secrets.push(next);
+      try {
+        await this.#connect(next);
+      } catch (err) {
+        if (isNixiEppError(err) && ['timeout', 'transport', 'protocol'].includes(err.kind)) {
+          throw new NixiEppError(err.kind, `${err.message}. The registry may or may not have changed the password: if the current password is refused at the next connect(), the new one is in force.`, { clTRID: err.clTRID, command: err.command, retryable: err.retryable, cause: err });
+        }
+        throw err;
+      }
+      this.#o.password = next;
+      return this.#loginMeta!;
+    });
   }
 
   /** EPP `<hello>`: the registry answers with its greeting. Keeps an idle session alive (the registry ends it after 30 s). */
@@ -236,7 +261,7 @@ export class NixiEppClient {
     };
   }
 
-  async #connect(): Promise<Greeting> {
+  async #connect(newPassword?: string): Promise<Greeting> {
     if (this.connected) return this.#greeting!;
     this.#teardown();
     const o = this.#o;
@@ -278,8 +303,13 @@ export class NixiEppClient {
     const extURIs = EXTENSION_URIS.filter((u) => greeting.extURIs.includes(u));
     const l0 = performance.now();
     try {
-      const res = await this.#send('login', (id) => build.login({ clID: o.clientId, pw: o.password, objURIs: objURIs.length ? objURIs : [...OBJECT_URIS], extURIs }, id), 'login');
+      const res = await this.#send(
+        'login',
+        (id) => build.login({ clID: o.clientId, pw: o.password, ...(newPassword !== undefined ? { newPW: newPassword } : {}), objURIs: objURIs.length ? objURIs : [...OBJECT_URIS], extURIs }, id),
+        'login',
+      );
       this.#timings = { connectMs, loginMs: Math.round(performance.now() - l0), loginCode: res.code };
+      this.#loginMeta = meta(res);
     } catch (err) {
       await conn.end(200);
       this.#conn = null;
