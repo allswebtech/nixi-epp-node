@@ -152,6 +152,7 @@ export function parseXml(input: string): XmlElement {
       i = close + 1;
       if (attrName === 'xmlns' || attrName.startsWith('xmlns:')) {
         if (scope === parentScope) scope = Object.create(parentScope) as Scope;
+        if (attrName === 'xmlns:xmlns' || (attrName === 'xmlns:xml' && value !== XML_URI)) fail(`${attrName} cannot be declared`);
         const prefix = attrName === 'xmlns' ? '' : attrName.slice(6);
         if (prefix && !value) fail(`namespace prefix ${prefix} bound to an empty URI`);
         scope[prefix] = value;
@@ -161,7 +162,8 @@ export function parseXml(input: string): XmlElement {
     const prefix = colon < 0 ? '' : qname.slice(0, colon);
     const ns = prefix === 'xml' ? XML_URI : scope[prefix];
     if (ns === undefined && prefix) fail(`unbound namespace prefix ${prefix}`);
-    const el: XmlElement = { ns: ns ?? '', name: colon < 0 ? qname : qname.slice(colon + 1), attrs: {}, children: [], text: '' };
+    // No prototype: a lookup like attrs.constructor never finds an inherited member.
+    const el: XmlElement = { ns: ns ?? '', name: colon < 0 ? qname : qname.slice(colon + 1), attrs: Object.create(null) as Record<string, string>, children: [], text: '' };
     for (const [name, value] of rawAttrs) {
       const c = name.indexOf(':');
       let key = name;
@@ -171,7 +173,7 @@ export function parseXml(input: string): XmlElement {
         if (uri === undefined || uri === XMLNS_URI) fail(`unbound namespace prefix ${p}`);
         key = `{${uri}}${name.slice(c + 1)}`;
       }
-      if (Object.prototype.hasOwnProperty.call(el.attrs, key)) fail(`duplicate attribute ${name}`);
+      if (Object.hasOwn(el.attrs, key)) fail(`duplicate attribute ${name}`);
       el.attrs[key] = value;
     }
     if (selfClosing) return el;
@@ -212,7 +214,10 @@ export function parseXml(input: string): XmlElement {
 
   skipMisc(true);
   if (s[i] !== '<') fail('no root element');
-  const root = parseElement({ xml: XML_URI }, 1);
+  // Scopes have no prototype, so an unbound prefix such as "constructor" is never found on Object.prototype.
+  const rootScope = Object.create(null) as Scope;
+  rootScope.xml = XML_URI;
+  const root = parseElement(rootScope, 1);
   skipMisc(false);
   if (i < s.length) fail('content after the root element');
   return root;

@@ -42,12 +42,43 @@ function isPem(v: string): boolean {
   return v.includes('-----BEGIN ');
 }
 
-/** PEM text as given, or the file it names. Returns an error sentence instead of throwing. */
+const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
+/** Longer than any path this library reads (PATH_MAX on Linux). */
+const MAX_PATH = 4096;
+
+/** Base64-encoded PEM (how an environment variable often holds it), decoded; null when it is not that. */
+function fromBase64(value: string): string | null {
+  const compact = value.replace(/\s+/g, '');
+  if (compact.length < 32 || !BASE64.test(compact)) return null;
+  const text = Buffer.from(compact, 'base64').toString('utf8');
+  return isPem(text) ? text : null;
+}
+
+/**
+ * How a value is named in a problem. Key material must never reach a message, so a value is
+ * quoted only when it cannot be base64 or PEM: one short line with a character neither uses
+ * (".", "~", "\\", ":", a space). Anything else is named by its length only.
+ */
+function shown(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  return value.length <= 255 && !/[\x00-\x1f\x7f]/.test(value) && /[^A-Za-z0-9+/=_-]/.test(value) ? value : `the value given (${value.length} characters)`;
+}
+
+/**
+ * PEM text as given, base64-encoded PEM, or the file a path names. Returns an error sentence
+ * instead of throwing; the sentence never holds the value unless it can only be a path.
+ */
 function readPem(value: unknown, label: string): { text: string } | { error: string } {
-  if (typeof value !== 'string' || value.trim() === '') return { error: `${label} is missing (PEM text or a file path)` };
+  if (typeof value !== 'string' || value.trim() === '') return { error: `${label} is missing (PEM text, base64-encoded PEM or a file path)` };
   if (isPem(value)) return { text: value };
+  const decoded = fromBase64(value);
+  if (decoded !== null) return { text: decoded };
+  const what = 'not PEM text ("-----BEGIN …-----"), not base64-encoded PEM, and not the path of a readable file';
+  // eslint-disable-next-line no-control-regex
+  if (value.length > MAX_PATH || /[\x00-\x1f\x7f]/.test(value)) return { error: `${label}: ${shown(value)} is ${what}` };
   try {
     const st = statSync(value);
+    // It exists, so it is a path and naming it reveals nothing.
     if (!st.isFile()) return { error: `${label}: ${value} is not a file` };
     if (st.size > MAX_FILE_BYTES) return { error: `${label}: ${value} is larger than 1 MiB, so it is not a PEM file` };
     const text = readFileSync(value, 'utf8');
@@ -55,7 +86,8 @@ function readPem(value: unknown, label: string): { text: string } | { error: str
     return { text };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? 'error';
-    return { error: `${label}: cannot read ${value} (${code})` };
+    const name = shown(value);
+    return { error: name === value ? `${label}: cannot read ${value} (${code})` : `${label}: ${name} is ${what} (${code})` };
   }
 }
 

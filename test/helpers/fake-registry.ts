@@ -35,7 +35,9 @@ export type Step =
   | 'greetingAsAnswer'
   | { delayMs: number }
   | { trickleMs: number }
-  | { code: number; msg?: string; reason?: string; value?: string };
+  | { code: number; msg?: string; reason?: string; value?: string }
+  /** Run `fn` when the command arrives (another worker acting in between), then answer normally. */
+  | { before: () => void };
 
 interface Domain {
   name: string;
@@ -91,6 +93,10 @@ export interface FakeOptions {
   tls?: tls.TlsOptions;
   /** Accept TCP but never answer TLS. */
   blackhole?: boolean;
+  /** Registrar accounts (client ID → password); default: the test registrar only. */
+  accounts?: Record<string, string>;
+  /** Close a session after this many seconds without a frame (the registry's idle timeout); default off. */
+  idleSeconds?: number;
 }
 
 const MSG: Record<number, string> = {
@@ -164,19 +170,31 @@ export class FakeRegistry {
   port = 0;
   readonly host = 'localhost';
   private readonly server: tls.Server;
-  private readonly steps: Step[] = [];
+  private readonly steps: Array<Step | undefined> = [];
   private seq = 1000;
   private msgSeq = 1;
   /** Logins seen, for "did it log out / did it send anything after the fault". */
   logins = 0;
   logouts = 0;
-  /** The registrar's EPP password; a login with <newPW> changes it. */
-  password = PASSWORD;
+  /** Registrar accounts: client ID → EPP password. A login with <newPW> changes the password. */
+  readonly accounts: Map<string, string>;
+  idleMs: number;
+
+  /** The test registrar's EPP password. */
+  get password(): string {
+    return this.accounts.get(CLIENT_ID) ?? '';
+  }
+
+  set password(value: string) {
+    this.accounts.set(CLIENT_ID, value);
+  }
 
   private constructor(opts: FakeOptions) {
     this.extURIs = opts.extURIs ?? DEFAULT_EXT;
     this.objURIs = opts.objURIs ?? DEFAULT_OBJ;
     this.maxSessions = opts.maxSessions ?? 10;
+    this.accounts = new Map(Object.entries(opts.accounts ?? { [CLIENT_ID]: PASSWORD }));
+    this.idleMs = (opts.idleSeconds ?? 0) * 1000;
     const cert = opts.serverCert ?? opts.pki.server;
     this.server = tls.createServer({
       key: cert.key,
@@ -214,8 +232,8 @@ export class FakeRegistry {
     return fake;
   }
 
-  /** Script the answers to the next commands, in order. */
-  next(...steps: Step[]): void {
+  /** Script the answers to the next commands, in order (`undefined` = answer normally). */
+  next(...steps: Array<Step | undefined>): void {
     this.steps.push(...steps);
   }
 
@@ -258,6 +276,11 @@ export class FakeRegistry {
     this.contacts.set(id, { id, roid: `C${++this.seq}-IN`, clID, fields: { name: 'Seed Person', street: ['1 Example Road'], city: 'Example City', cc: 'IN', voice: '+91.1234567890', email: 'seed@example.in' }, statuses: ['ok'], authInfo: 'Seed-Auth1!', crDate: new Date() });
   }
 
+  /** Add a host object directly (sponsor defaults to the test registrar). */
+  seedHost(name: string, clID = CLIENT_ID, addrs: string[] = []): void {
+    this.hosts.set(name, { name, roid: `H${++this.seq}-IN`, clID, addrs, statuses: ['ok'], crDate: new Date() });
+  }
+
   enqueue(msg: string, domain?: string): void {
     this.queue.push({ id: String(this.msgSeq++), qDate: new Date(), msg, domain });
   }
@@ -274,11 +297,21 @@ export class FakeRegistry {
     const peer = socket.getPeerCertificate();
     const session: Session = { socket, peerCN: (peer?.subject?.CN as string | undefined) ?? null, clID: null, ext: new Set() };
     this.sessions.add(session);
-    socket.on('close', () => this.sessions.delete(session));
+    let idle: NodeJS.Timeout | null = null;
+    const arm = () => {
+      if (idle) clearTimeout(idle);
+      if (this.idleMs > 0) idle = setTimeout(() => socket.end(), this.idleMs);
+    };
+    socket.on('close', () => {
+      if (idle) clearTimeout(idle);
+      this.sessions.delete(session);
+    });
     socket.on('error', () => undefined);
     socket.write(frame(this.greeting()));
+    arm();
     let buf = Buffer.alloc(0);
     socket.on('data', (chunk: Buffer) => {
+      arm();
       buf = Buffer.concat([buf, chunk]);
       while (buf.length >= 4) {
         const total = buf.readUInt32BE(0);
@@ -309,7 +342,11 @@ export class FakeRegistry {
     const extEl = child(cmd, NS.epp, 'extension');
     const name = this.commandName(opEl);
     this.commands.push(name);
-    const step = this.steps.shift();
+    let step = this.steps.shift();
+    if (step && typeof step === 'object' && 'before' in step) {
+      step.before();
+      step = undefined;
+    }
     let answer: string;
     if (step && typeof step === 'object' && 'code' in step) {
       answer = this.response(step.code, clTRID, '', '', step.reason, step.msg, step.value);
@@ -679,11 +716,11 @@ export class FakeRegistry {
       setImmediate(() => s.socket.end());
       return this.response(2502, clTRID);
     }
-    if (clID !== CLIENT_ID || pw !== this.password) return this.response(2200, clTRID);
+    if (clID === null || !this.accounts.has(clID) || pw !== this.accounts.get(clID)) return this.response(2200, clTRID);
     const newPW = textOf(op, NS.epp, 'newPW');
     if (newPW !== null && (newPW.length < 6 || newPW.length > 16)) return this.response(2005, clTRID, '', '', 'newPW must be 6 to 16 characters');
     if (s.peerCN !== clID) return this.response(2200, clTRID, '', '', undefined, 'clID provided does not match certificate commonName field');
-    if (newPW !== null) this.password = newPW;
+    if (newPW !== null) this.accounts.set(clID, newPW);
     s.clID = clID;
     s.ext = new Set(children(child(child(op, NS.epp, 'svcs'), NS.epp, 'svcExtension'), NS.epp, 'extURI').map((e) => e.text.trim()));
     this.logins++;

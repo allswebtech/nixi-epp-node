@@ -25,9 +25,16 @@ export async function ensureHosts(r: Runner, names: readonly string[]): Promise<
       last = meta(await r.send('host:create', (id) => build.hostCreate(name, [], id)));
       created.push(name);
     } catch (err) {
-      // A name the check did not answer: "object exists" means it was there.
-      if (available === undefined && err instanceof NixiEppError && err.eppCode === 2302) existing.push(name);
-      else throw err;
+      if (!(err instanceof NixiEppError) || err.eppCode !== 2302) throw err;
+      // "Object exists": the check did not answer for it, or another worker (or registrar)
+      // created it between the check and this create. Read it: once it exists, it is used just
+      // as when the check answers "taken".
+      try {
+        last = meta(await r.send('host:info', (id) => build.hostInfo(name, id)));
+      } catch (infoErr) {
+        throw infoErr instanceof NixiEppError && infoErr.kind === 'command' ? err : infoErr;
+      }
+      existing.push(name);
     }
   }
   return { created, existing, last };

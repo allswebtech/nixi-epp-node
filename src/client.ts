@@ -3,9 +3,13 @@
  *
  * connect() = credential check → TLS (mutual, verified) → greeting → login.
  * Commands run one at a time (EPP is strictly request/answer); calls made at the same time wait
- * their turn. Every answer's clTRID is checked. A desynchronised session (wrong or missing clTRID, a bad or
- * extra frame, a deadline, result 2500–2502) is closed and nothing more is sent on it, not even
- * a logout. close() logs out first whenever the session is still in step.
+ * their turn. Every answer must echo its command's clTRID. A desynchronised session (wrong or
+ * missing clTRID, a bad or extra frame, a deadline, result 2500–2502) is closed and nothing more
+ * is sent on it, not even a logout. close() logs out first whenever the session is still in step.
+ *
+ * One client = one session. withSession() batches and health() share it: each holds it while it
+ * runs, and the last one to finish closes it, unless connect() opened it (then close() does,
+ * once no batch holds it any more).
  */
 import { performance } from 'node:perf_hooks';
 
@@ -117,6 +121,10 @@ export class NixiEppClient {
   #tail: Promise<unknown> = Promise.resolve();
   #timings = { connectMs: 0, loginMs: 0, loginCode: 0 };
   #loginMeta: ResultMeta | null = null;
+  /** withSession() batches and health() calls holding the session right now. */
+  #leases = 0;
+  /** connect() (or changePassword()) opened the session, so only close() ends it. */
+  #held = false;
 
   /** Checks the options only; nothing is read or connected until `connect()`. */
   constructor(options: NixiEppOptions) {
@@ -154,23 +162,43 @@ export class NixiEppClient {
 
   // ─── session ───────────────────────────────────────────────────────────
 
-  /** Check the credentials, open TLS, read the greeting and log in. Returns the greeting. Does nothing when already connected. */
+  /**
+   * Check the credentials, open TLS, read the greeting and log in. Returns the greeting. Does
+   * nothing when already connected. The session stays open until `close()`.
+   */
   connect(): Promise<Greeting> {
-    return this.#exclusive(() => this.#connect());
+    return this.#exclusive(async () => {
+      const greeting = await this.#connect();
+      this.#held = true;
+      return greeting;
+    });
   }
 
-  /** Log out (when the session is still in step) and close. Never throws; safe to call twice. */
+  /**
+   * Log out (when the session is still in step) and close. Never throws; safe to call twice.
+   * While `withSession()` batches or `health()` still hold the session, it closes when the last
+   * of them ends.
+   */
   close(): Promise<void> {
-    return this.#exclusive(() => this.#close());
+    return this.#exclusive(async () => {
+      this.#held = false;
+      if (this.#leases === 0) await this.#close();
+    });
   }
 
-  /** connect → fn(client) → close, whatever fn does (a failed fn still logs out when the session is in step). */
+  /**
+   * Run `fn` on the session: opens it when needed, and closes it afterwards, whatever fn does (a
+   * failed fn still logs out when the session is in step). Batches running at the same time share
+   * the one session, and the last one to finish closes it; a session opened with `connect()` stays
+   * open.
+   */
   async withSession<T>(fn: (client: this) => Promise<T> | T): Promise<T> {
-    await this.connect();
+    this.#leases++;
     try {
+      await this.#exclusive(() => this.#connect());
       return await fn(this);
     } finally {
-      await this.close();
+      await this.#release();
     }
   }
 
@@ -184,6 +212,7 @@ export class NixiEppClient {
     if (next === this.#o.password) throw new NixiEppError('validation', 'newPassword must differ from the current password');
     return this.#exclusive(async () => {
       await this.#close();
+      this.#held = true;
       if (!this.#secrets.includes(next)) this.#secrets.push(next);
       try {
         await this.#connect(next);
@@ -203,31 +232,49 @@ export class NixiEppClient {
     return this.#exclusive(() => this.#hello());
   }
 
-  /** Greeting plus timings: connect and login of the session (opened here, and closed again, when none is open), and one hello. */
+  /**
+   * Greeting plus timings: connect and login of the session, and one hello. Uses the open session
+   * like a `withSession()` batch would; when none is open, opens one and closes it again.
+   */
   async health(): Promise<HealthReport> {
     const t0 = performance.now();
-    const opened = !this.connected;
-    if (opened) await this.connect();
+    this.#leases++;
+    let opened: boolean;
     let greeting: Greeting;
     let helloMs: number;
+    let timings: { connectMs: number; loginMs: number; loginCode: number };
     try {
+      opened = await this.#exclusive(async () => {
+        const was = this.connected;
+        await this.#connect();
+        return !was;
+      });
       const h0 = performance.now();
       greeting = await this.hello();
       helloMs = Math.round(performance.now() - h0);
+      timings = { ...this.#timings };
     } finally {
-      if (opened) await this.close();
+      await this.#release();
     }
     return {
       greeting,
-      loginCode: opened ? this.#timings.loginCode : null,
-      connectMs: this.#timings.connectMs,
-      loginMs: this.#timings.loginMs,
+      loginCode: opened ? timings.loginCode : null,
+      connectMs: timings.connectMs,
+      loginMs: timings.loginMs,
       helloMs,
       totalMs: Math.round(performance.now() - t0),
     };
   }
 
   // ─── internals ─────────────────────────────────────────────────────────
+
+  /** End a withSession()/health() hold; the last one closes a session that connect() did not open. */
+  #release(): Promise<void> {
+    this.#leases--;
+    return this.#exclusive(async () => {
+      if (this.#leases === 0 && !this.#held) await this.#close();
+    });
+  }
 
   #exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.#tail.then(fn, fn);
@@ -435,18 +482,14 @@ export class NixiEppClient {
     // RFC 5730 §2.6: the answer echoes the command's clTRID. Another id is the answer to some other
     // command: reading it as this one's could turn a failed create into a "registered" one. We
     // always send one and every answer in the registry's guide echoes it, so a missing one is a
-    // desync too.
+    // desync too. Nothing of such an answer (its code, its svTRID) is reported as this command's.
     if (res.clTRID !== clTRID) {
       const what = res.clTRID === null ? 'carries no clTRID' : `carries clTRID "${maskText(res.clTRID.slice(0, 64), secrets)}"`;
-      const e = new NixiEppError('protocol', `the answer to ${command} ${what}, not "${clTRID}": the session is out of step and closed`, {
-        clTRID,
-        command,
-        svTRID: res.svTRID ?? undefined,
-      });
+      const sv = res.svTRID ? ` (svTRID "${maskText(res.svTRID.slice(0, 64), secrets)}")` : '';
+      const e = new NixiEppError('protocol', `the answer to ${command} ${what}${sv}, not "${clTRID}": the session is out of step and closed`, { clTRID, command });
       this.#kill(e);
       throw e;
     }
-    res.clTRID = clTRID;
     const code = res.code;
     if (code >= 2500 && code <= 2502) {
       // The registry ends the session itself: nothing more is sent on it.

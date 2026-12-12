@@ -17,13 +17,13 @@ export interface NixiEppOptions {
   clientId: string;
   /** EPP password, 6 to 16 characters. */
   password: string;
-  /** Client certificate: PEM text or a file path. Leaf, leaf + chain, or full chain. */
+  /** Client certificate: PEM text, base64-encoded PEM, or a file path. Leaf, leaf + chain, or full chain. */
   certificate: string;
-  /** Private key of the certificate: PEM text or a file path. */
+  /** Private key of the certificate: PEM text, base64-encoded PEM, or a file path. Never quoted in a message. */
   privateKey: string;
   /** Pass phrase of an encrypted private key. */
   passphrase?: string;
-  /** Server CA (PEM text or file path) instead of the bundled one. Required with `host`. */
+  /** Server CA (PEM text, base64-encoded PEM, or a file path) instead of the bundled one. Required with `host`. */
   caFile?: string;
   /** Host override (tests, a proxy). It never uses the bundled CA: set `caFile` too. */
   host?: string;
@@ -200,7 +200,10 @@ export interface DomainInfo extends ResultMeta {
   /** RGP states such as `redemptionPeriod`, `autoRenewPeriod`. */
   rgpStatuses: string[];
   registrant: string | null;
+  /** The first contact of each role. A role can hold more than one: `contactList` has them all. */
   contacts: DomainContacts;
+  /** Every contact of every role, in the registry's order. */
+  contactList: Array<{ type: ContactType; id: string }>;
   /** Name servers (host objects), lower case. */
   nameservers: string[];
   /** Subordinate hosts of this domain. */
@@ -343,11 +346,20 @@ export interface SetLockResult extends ResultMeta {
   changed: boolean;
 }
 
+/** Each role given gets exactly these contacts (one id, or a list); roles left out stay as they are. */
 export interface SetContactsInput {
   registrant?: string;
-  admin?: string;
-  tech?: string;
-  billing?: string;
+  admin?: string | string[];
+  tech?: string | string[];
+  billing?: string | string[];
+}
+
+/** What `domain.isOurs()` also compares, beyond "this registrar sponsors it". */
+export interface IsOursMatch {
+  /** The registrant contact id the create used. */
+  registrant?: string;
+  /** The domain was created at or after this moment (allow a few minutes for clock differences). */
+  createdAfter?: Date | string;
 }
 
 export interface SetContactsResult extends ResultMeta {

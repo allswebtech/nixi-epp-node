@@ -37,10 +37,10 @@ A PHP library with the same API exists too: [allswebtech/nixi-epp-php](https://g
 - **Helpers for the usual jobs:** set the name servers to an exact list (missing host objects are created), transfer lock on or off, contacts by role, get or reset the auth code, create missing hosts, set a host's addresses, health check with timings.
 - **Extensions the registry offers:** DNSSEC (secDNS-1.1), grace period restore (rgp-1.0), fees and premium prices (fee-0.7), internationalised names (idn-1.0). The login asks only for the extensions the registry's greeting offers.
 - **Internationalised names under .in:** pass `हिंदी.in` or its A-label; results carry both forms (`name` and `uname`).
-- **Safe by default:** the registry's certificate is always verified (the registry's server CAs are bundled), TLS 1.2 or later, mutual TLS with your client certificate, every answer's clTRID checked (a wrong or missing one ends the session), a broken session closed without sending anything more, XML built with escaping and read with DOCTYPE and entities refused, passwords and auth codes masked in logs and errors.
+- **Safe by default:** the registry's certificate is always verified (the registry's server CAs are bundled), TLS 1.2 or later, mutual TLS with your client certificate, every answer must echo the clTRID of its command (a wrong or missing one ends the session, and nothing of that answer is reported as the command's), a broken session closed without sending anything more, XML built with escaping and read with DOCTYPE, entities and unbound namespace prefixes refused, passwords and auth codes masked in logs and errors in every XML spelling.
 - **Catches mistakes before they cost a session:** expired or not-yet-valid certificate, key that does not match, chain in the wrong order, CSR given as certificate, password over 16 characters, non-ASCII postal address, invalid phone format, impossible dates, out-of-range periods.
 - **Small:** zero runtime dependencies (only `node:` built-ins), ESM and CommonJS builds with TypeScript types, `sideEffects: false`, nothing runs or reads a file at import, works inside bundlers (Next.js route handlers and server actions).
-- **One session, many commands:** connect once and send as many commands as you like; calls made at the same time are queued, because EPP answers one command at a time.
+- **One session, many commands:** connect once and send as many commands as you like; calls made at the same time are queued, because EPP answers one command at a time. `withSession()` batches and `health()` that run at the same time share the session, and the last one to finish closes it. For work in parallel, use one client per session (the registry allows 10 per registrar).
 
 ## Requirements
 
@@ -64,7 +64,7 @@ const client = new NixiEppClient({
   environment: 'ote', // 'production' when you are ready
   clientId: 'example_in',
   password: process.env.NIXI_PASSWORD,
-  certificate: '/etc/nixi-epp/client.crt', // PEM text or a file path
+  certificate: '/etc/nixi-epp/client.crt', // PEM text, base64-encoded PEM, or a file path
   privateKey: '/etc/nixi-epp/client.key',
 });
 
@@ -182,8 +182,8 @@ const client = new NixiEppClient({
   environment: 'production',     // or 'ote'
   clientId: 'example_in',
   password: process.env.NIXI_PASSWORD,
-  certificate: '/etc/nixi-epp/client.crt', // PEM text or a file path; leaf, leaf + chain or full chain
-  privateKey: '/etc/nixi-epp/client.key',  // PEM text or a file path
+  certificate: '/etc/nixi-epp/client.crt', // PEM text, base64-encoded PEM, or a file path; leaf, leaf + chain or full chain
+  privateKey: '/etc/nixi-epp/client.key',  // PEM text, base64-encoded PEM, or a file path
   passphrase: process.env.NIXI_KEY_PASSPHRASE, // only for an encrypted key
   timeouts: { connect: 10, read: 30 },     // SECONDS: connect + TLS + greeting, and each command
   logger: (event) => {},                   // masked XML and timings
@@ -199,15 +199,15 @@ The constructor only checks the options; it reads no file and opens no connectio
 |---|---|
 | `await client.connect()` | Checks the credentials, opens TLS, reads the greeting, logs in. Returns the greeting `{ serverId, serverDate, objURIs, extURIs }`. Does nothing when already connected. |
 | `await client.close()` | Logs out (when the session is in step) and closes. Never throws; safe to call twice. |
-| `await client.withSession(async (c) => …)` | `connect()`, your function, then `close()`, even when your function throws. |
+| `await client.withSession(async (c) => …)` | Opens the session when needed, runs your function, then closes it, even when your function throws. Batches that run at the same time share the session; the last one to finish closes it. A session opened with `connect()` stays open. |
 | `await client.hello()` | EPP hello: returns the greeting and keeps an idle session open. |
 | `await client.changePassword(newPassword)` | Changes the EPP password (login with `<newPW>`, RFC 5730). An open session is logged out first; the new session stays open and later logins use the new password. 6 to 16 characters. |
-| `await client.health()` | Greeting plus `connectMs`, `loginMs`, `helloMs`, `totalMs`; opens and closes a session if none is open. |
+| `await client.health()` | Greeting plus `connectMs`, `loginMs`, `helloMs`, `totalMs`. Uses the open session like a `withSession()` batch; opens and closes one if none is open. |
 | `client.connected`, `client.greeting`, `client.extensions` | State of the current session. |
 
 The registry ends a session after 30 seconds without a command. Keep a long-lived session open with `hello()` every 20 seconds, or use `withSession()` for each batch of work. The registry allows at most 10 sessions per registrar at the same time.
 
-Every command result carries `code` (the EPP result code), `message`, `clTRID` (the id this library sent) and `svTRID` (the registry's id). Dates are ISO 8601 UTC strings, and `date` holds the same dates as `YYYY-MM-DD`.
+Every command result carries `code` (the EPP result code), `message`, `clTRID` (the id this library sent, which the answer must echo) and `svTRID` (the registry's id). Dates are ISO 8601 UTC strings, and `date` holds the same dates as `YYYY-MM-DD`.
 
 ### Domains
 
@@ -222,6 +222,10 @@ console.log(priced.domains[0].fee); // { currency: 'USD', command: 'create', yea
 // Details. Only the sponsoring registrar gets authInfo; pass { authInfo } to read a domain you are transferring in.
 const info = await client.domain.info('example.in');
 console.log(info.statuses, info.nameservers, info.exDate, info.date.exDate, info.sponsored);
+console.log(info.contacts.tech, info.contactList); // the first tech contact; every contact of every role
+
+// After a create that timed out, is the name ours (the first create landed)? See "Errors".
+await client.domain.isOurs('example.in', { registrant: 'EX_C1', createdAfter: '2026-12-12T07:00:00Z' }); // true or false
 
 // Register. Name servers must exist as host objects first (see client.host.ensure).
 const created = await client.domain.create({
@@ -288,7 +292,8 @@ Helpers (several commands in one session):
 ```js
 await client.domain.setNameservers('example.in', ['ns1.example.net', 'ns2.example.net']); // { added, removed, hostsCreated }
 await client.domain.setLock('example.in', true);                                          // { locked, changed }
-await client.domain.setContacts('example.in', { registrant: 'EX_C1', admin: 'EX_C1', tech: 'EX_C2' }); // { changed: ['tech'] }
+await client.domain.setContacts('example.in', { registrant: 'EX_C1', admin: 'EX_C1', tech: 'EX_C2' }); // { changed: ['tech'] }; each role gets exactly these
+await client.domain.setContacts('example.in', { tech: ['EX_C2', 'EX_C3'] });                         // a role can hold a list
 await client.domain.getAuthCode('example.in');   // { authInfo, sponsored }
 await client.domain.resetAuthCode('example.in'); // { authInfo } — a new code from generateAuthCode()
 ```
@@ -328,7 +333,7 @@ await client.host.create('ns1.example.net');                                  //
 await client.host.info('ns1.example.in');
 await client.host.update('ns1.example.in', { add: { addrs: ['203.0.113.11'] }, rem: { addrs: ['203.0.113.10'] } });
 await client.host.setAddresses('ns1.example.in', ['203.0.113.11']);           // exact list: { added, removed }
-await client.host.ensure(['ns1.example.net', 'ns2.example.net']);            // creates the missing ones: { created, existing }
+await client.host.ensure(['ns1.example.net', 'ns2.example.net']);            // creates the missing ones: { created, existing }; one created meanwhile by another worker counts as existing
 await client.host.delete('ns1.example.in');
 ```
 
@@ -364,7 +369,7 @@ const client = new NixiEppClient({ ...options, logger: (e) => console.log(JSON.s
 
 ### Next.js and bundlers
 
-The package works in a Next.js route handler or server action (Node.js runtime, not the Edge runtime). It imports only `node:` built-ins, has no dynamic `require`, and reads no file at import: the registry's CA certificates are embedded as text. Pass the certificate and key as PEM text (for example from environment variables) or as file paths. A complete route handler is in [`examples/nextjs-route.ts`](examples/nextjs-route.ts).
+The package works in a Next.js route handler or server action (Node.js runtime, not the Edge runtime). It imports only `node:` built-ins, has no dynamic `require`, and reads no file at import: the registry's CA certificates are embedded as text. Pass the certificate and key as PEM text or base64-encoded PEM (for example from environment variables), or as file paths. A value that is neither is reported by its length only, never quoted, so a key cannot end up in a log. A complete route handler is in [`examples/nextjs-route.ts`](examples/nextjs-route.ts).
 
 More examples: [`examples/`](examples/) (check, register, renew, transfer in, poll worker, credentials check, CommonJS).
 
@@ -378,24 +383,36 @@ Every error is a `NixiEppError` with `kind`, `retryable`, `message`, and where i
 | `client_cert` | no | The registry refused your client certificate during TLS | Use the certificate issued for this client ID, with its key; check it has not expired or been replaced. |
 | `server_cert` | no | The registry's certificate did not verify | Check `environment`; do not set `host` without the right `caFile`. |
 | `connect` | yes | TCP or TLS connection failed (refused, unreachable, reset) | Check the IP whitelist and the network; retry later. |
-| `timeout` | yes | No answer in time. The session is closed. | Retry on a new session. |
+| `timeout` | yes | No answer in time. The session is closed. The registry may still have carried out the command. | Retry on a new session; after a create, a 2302 on the retry may mean the first one landed (see below). |
 | `transport` | yes | The connection broke after it was open | Retry on a new session. |
-| `protocol` | yes | Desync: a wrong or missing clTRID, a bad or extra frame, an answer that is not EPP. The session is closed and nothing more was sent on it. | Retry on a new session (`close()`, then `connect()`). |
+| `protocol` | yes | Desync: a wrong or missing clTRID, a bad or extra frame, an answer that is not EPP. The session is closed and nothing more was sent on it. | Retry on a new session: `connect()` opens one. |
 | `auth` | no | Login refused (EPP 2200 or 2501) | Check client ID, password and certificate. Do not retry in a loop: repeated failed logins can lock the registrar account. |
 | `command` | only 2400 and 2500–2502 | The registry answered with a result code of 2000 or more (`eppCode`) | Read `message` and `reasons`. 2500–2502 close the session. |
 | `validation` | no | Refused by the library before anything was sent | Fix the input; the message names the field. |
 
+`retryable` means sending the command again is safe, not that the first one failed. A create, renew or transfer whose answer was lost may have been carried out, and the retry then tells you: a renew answers 2004 (its curExpDate is no longer the expiry day), a transfer request answers that one is pending, and a create answers 2302 "object exists". A 2302 on the retry of a create is either your first create or a name someone else holds; `domain.isOurs()` tells them apart:
+
 ```js
 import { isNixiEppError } from 'nixi-epp';
 
-try {
-  await client.domain.create(input);
-} catch (err) {
-  if (isNixiEppError(err) && err.kind === 'command' && err.eppCode === 2302) {
-    // the domain exists
-  } else if (isNixiEppError(err) && err.retryable) {
-    // try again later, on a new session
-  } else throw err;
+// Register a name once, even when an answer is lost on the way.
+async function register(client, input) {
+  const startedAt = new Date(Date.now() - 5 * 60_000); // a little earlier, for clock differences
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return { ours: true, created: await client.domain.create(input) };
+    } catch (err) {
+      if (!isNixiEppError(err)) throw err;
+      if (err.eppCode === 2302) {
+        // On a retry, the first create may have landed: it is ours if we sponsor it, with our registrant, created since we started.
+        const ours = attempt > 1 && (await client.domain.isOurs(input.name, { registrant: input.registrant, createdAfter: startedAt }));
+        return { ours, created: null }; // ours === false: someone else holds the name
+      }
+      if (!err.retryable || attempt === 3) throw err;
+      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      await client.connect(); // a new session (the failed one was closed)
+    }
+  }
 }
 ```
 

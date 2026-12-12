@@ -1,5 +1,5 @@
 import * as build from './build.js';
-import { invalid } from './errors.js';
+import { invalid, isNixiEppError } from './errors.js';
 import { pickMeta, ensureHosts } from './host.js';
 import { generateAuthCode } from './ids.js';
 import { NS } from './namespaces.js';
@@ -20,6 +20,7 @@ import type {
   DomainUpdate,
   FeeAgreement,
   FeeCheck,
+  IsOursMatch,
   RestoreReport,
   RestoreResult,
   SetContactsInput,
@@ -102,9 +103,13 @@ export class DomainCommands {
     const d = resData(res, NS.domain, 'infData');
     if (!d) throw this.#r.fault('domain:info answered without domain:infData');
     const contacts: DomainContacts = {};
+    const contactList: Array<{ type: ContactType; id: string }> = [];
     for (const c of children(d, NS.domain, 'contact')) {
       const type = c.attrs.type as ContactType;
-      if (CONTACT_TYPES.includes(type) && !contacts[type]) contacts[type] = c.text.trim();
+      const id = c.text.trim();
+      if (!CONTACT_TYPES.includes(type) || !id) continue;
+      contactList.push({ type, id });
+      contacts[type] ??= id;
     }
     const ns = child(d, NS.domain, 'ns');
     const nameservers = [
@@ -129,6 +134,7 @@ export class DomainCommands {
       rgpStatuses: rgpStatusesOf(res),
       registrant: textOf(d, NS.domain, 'registrant'),
       contacts,
+      contactList,
       nameservers,
       hosts: children(d, NS.domain, 'host').map((h) => h.text.trim().toLowerCase()),
       clID,
@@ -143,6 +149,34 @@ export class DomainCommands {
       authInfo: textOf(child(d, NS.domain, 'authInfo'), NS.domain, 'pw'),
       dsData: dsDataOf(res),
     };
+  }
+
+  /**
+   * Is this name held by this registrar, and (when given) with this registrant and created at or
+   * after this moment? For the retry of a create whose answer was lost (a timeout): the retry
+   * answers 2302 "object exists" either because the first create landed or because someone else
+   * holds the name, and only this tells them apart. A name that does not exist, or that another
+   * registrar holds, is false.
+   */
+  async isOurs(name: string, match: IsOursMatch = {}): Promise<boolean> {
+    const n = v.domainName(name);
+    if (!match || typeof match !== 'object') throw invalid('match must be an object { registrant, createdAfter }');
+    const registrant = match.registrant === undefined ? undefined : v.contactId(match.registrant, 'registrant');
+    const after = match.createdAfter === undefined ? undefined : Date.parse(v.dateTime(match.createdAfter, 'createdAfter'));
+    return this.#r.exclusive(async () => {
+      let info: DomainInfo;
+      try {
+        info = await this.#info(n);
+      } catch (err) {
+        // 2303: no such domain; 2201: a registry that refuses info to a non-sponsor.
+        if (isNixiEppError(err) && err.kind === 'command' && (err.eppCode === 2303 || err.eppCode === 2201)) return false;
+        throw err;
+      }
+      if (!info.sponsored) return false;
+      if (registrant !== undefined && info.registrant?.toLowerCase() !== registrant.toLowerCase()) return false;
+      if (after !== undefined && (info.crDate === null || Date.parse(info.crDate) < after)) return false;
+      return true;
+    });
   }
 
   /** Register a domain. The name servers must exist as host objects (see `host.ensure`). */
@@ -339,26 +373,45 @@ export class DomainCommands {
     });
   }
 
-  /** Put these contacts in their roles (one update for what differs). */
+  /**
+   * Give each role exactly these contacts (one id, or a list), in one update for what differs:
+   * every other contact of that role is removed. Roles left out stay as they are.
+   */
   async setContacts(name: string, roles: SetContactsInput): Promise<SetContactsResult> {
     const n = v.domainName(name);
     if (!roles || typeof roles !== 'object') throw invalid('roles must be an object { registrant, admin, tech, billing }');
     const registrant = roles.registrant === undefined ? undefined : v.contactId(roles.registrant, 'registrant');
-    const want: DomainContacts = {};
-    for (const type of CONTACT_TYPES) if (roles[type] !== undefined) want[type] = v.contactId(roles[type], type);
+    const want: Partial<Record<ContactType, string[]>> = {};
+    for (const type of CONTACT_TYPES) {
+      const given = roles[type];
+      if (given === undefined) continue;
+      const ids = (Array.isArray(given) ? given : [given]).map((id, i) => v.contactId(id, Array.isArray(given) ? `${type}[${i}]` : type));
+      if (!ids.length) throw invalid(`${type} needs at least 1 contact id`);
+      const seen = new Set<string>();
+      for (const id of ids) {
+        if (seen.has(id.toLowerCase())) throw invalid(`${type} lists ${id} twice`);
+        seen.add(id.toLowerCase());
+      }
+      want[type] = ids;
+    }
     if (registrant === undefined && !Object.keys(want).length) throw invalid('give at least one of registrant, admin, tech, billing');
     return this.#r.exclusive(async () => {
       const info = await this.#info(n);
       const changed: string[] = [];
       const add: Array<{ type: ContactType; id: string }> = [];
       const rem: Array<{ type: ContactType; id: string }> = [];
-      const chgRegistrant = registrant !== undefined && registrant !== info.registrant ? registrant : undefined;
+      const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      const chgRegistrant = registrant !== undefined && (info.registrant === null || !same(registrant, info.registrant)) ? registrant : undefined;
       if (chgRegistrant) changed.push('registrant');
       for (const type of CONTACT_TYPES) {
-        const id = want[type];
-        if (id === undefined || id === info.contacts[type]) continue;
-        if (info.contacts[type]) rem.push({ type, id: info.contacts[type]! });
-        add.push({ type, id });
+        const ids = want[type];
+        if (ids === undefined) continue;
+        const current = info.contactList.filter((c) => c.type === type).map((c) => c.id);
+        const removing = current.filter((id) => !ids.some((w) => same(w, id)));
+        const adding = ids.filter((id) => !current.some((c) => same(c, id)));
+        if (!removing.length && !adding.length) continue;
+        rem.push(...removing.map((id) => ({ type, id })));
+        add.push(...adding.map((id) => ({ type, id })));
         changed.push(type);
       }
       if (!changed.length) return { ...pickMeta(info), name: n, uname: v.toUnicode(n), changed };
