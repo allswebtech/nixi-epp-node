@@ -168,6 +168,18 @@ describe('domains', () => {
     assert.equal(r.fee!.total, '2000.00');
   });
 
+  it('a new domain without name servers is ok + inactive in addPeriod; dates keep milliseconds', async () => {
+    const r = await client.domain.create({ name: 'no-ns-example.in', registrant: 'EX_REG1', contacts: {} });
+    assert.match(r.exDate!, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    const info = await client.domain.info('no-ns-example.in');
+    assert.deepEqual(info.statuses, ['ok', 'inactive']);
+    assert.deepEqual(info.rgpStatuses, ['addPeriod']);
+    // Delete inside addPeriod: 1000 and the domain is gone at once.
+    const del = await client.domain.delete('no-ns-example.in');
+    assert.deepEqual([del.code, del.pending], [1000, false]);
+    await assert.rejects(client.domain.info('no-ns-example.in'), (e: unknown) => isNixiEppError(e) && e.eppCode === 2303);
+  });
+
   it('create reports 1001 as pending', async () => {
     const r = await client.domain.create({ name: 'pending-example.in', registrant: 'EX_REG1', contacts: {} });
     assert.equal(r.pending, true);
@@ -178,7 +190,9 @@ describe('domains', () => {
     const info = await client.domain.info('new-example.in');
     const r = await client.domain.renew('new-example.in', info.date.exDate!, 1);
     assert.equal(Number(r.date.exDate!.slice(0, 4)), Number(info.date.exDate!.slice(0, 4)) + 1);
-    await assert.rejects(client.domain.renew('new-example.in', info.date.exDate!, 1), (e: unknown) => isNixiEppError(e) && e.eppCode === 2306);
+    // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 "Parameter value range error" with no reason.
+    await assert.rejects(client.domain.renew('new-example.in', info.date.exDate!, 1), (e: unknown) => isNixiEppError(e) && e.eppCode === 2004 && e.retryable === false && /curExpDate is not the current expiry day/.test(e.message));
+    assert.ok((await client.domain.info('new-example.in')).rgpStatuses.includes('renewPeriod'));
     await assert.rejects(client.domain.renew('new-example.in', '2027-02-30', 1), /not a real calendar date/);
   });
 
@@ -244,6 +258,9 @@ describe('domains', () => {
     assert.equal((await client.domain.getAuthCode('theirs.in')).authInfo, null);
     const withCode = await client.domain.info('theirs.in', { authInfo: 'Their-Code1' });
     assert.equal(withCode.registrant, 'EX_C1');
+    // Measured on OT&E: with the right auth code the registry returns it to the non-sponsor too.
+    assert.equal(withCode.authInfo, 'Their-Code1');
+    await assert.rejects(client.domain.info('theirs.in', { authInfo: 'Wrong-Code1' }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2202);
   });
 
   it('transfer request → query → (losing side) approve; and reject / cancel', async () => {
@@ -266,8 +283,9 @@ describe('domains', () => {
   });
 
   it('delete → restore (RGP request) → restore report', async () => {
-    await client.domain.create({ name: 'restore-me.in', registrant: 'EX_REG1', contacts: {} });
-    await client.domain.delete('restore-me.in');
+    fake.seedDomain('restore-me.in', { rgp: ['renewPeriod'] });
+    const del = await client.domain.delete('restore-me.in');
+    assert.deepEqual([del.code, del.pending], [1001, true]);
     assert.deepEqual((await client.domain.info('restore-me.in')).rgpStatuses, ['redemptionPeriod']);
     const r = await client.domain.restore('restore-me.in');
     assert.deepEqual(r.rgpStatuses, ['pendingRestore']);

@@ -434,7 +434,7 @@ export class FakeRegistry {
         const contacts = full ? d.contacts.map((c) => `<domain:contact type="${c.type}">${esc(c.id)}</domain:contact>`).join('') : '';
         const ns = full && d.ns.length ? `<domain:ns>${d.ns.map((h) => `<domain:hostObj>${esc(h)}</domain:hostObj>`).join('')}</domain:ns>` : '';
         const subs = [...this.hosts.values()].filter((h) => h.name.endsWith(`.${d.name}`)).map((h) => `<domain:host>${esc(h.name)}</domain:host>`).join('');
-        const body = `<domain:infData xmlns:domain="${NS.domain}"><domain:name>${esc(d.name)}</domain:name><domain:roid>${d.roid}</domain:roid>${status}${full ? `<domain:registrant>${esc(d.registrant)}</domain:registrant>` : ''}${contacts}${ns}${full ? subs : ''}<domain:clID>${esc(d.clID)}</domain:clID><domain:crID>${esc(d.clID)}</domain:crID><domain:crDate>${iso(d.crDate)}</domain:crDate>${d.upDate ? `<domain:upID>${esc(d.clID)}</domain:upID><domain:upDate>${iso(d.upDate)}</domain:upDate>` : ''}<domain:exDate>${iso(d.exDate)}</domain:exDate>${sponsor ? `<domain:authInfo><domain:pw>${esc(d.authInfo)}</domain:pw></domain:authInfo>` : ''}</domain:infData>`;
+        const body = `<domain:infData xmlns:domain="${NS.domain}"><domain:name>${esc(d.name)}</domain:name><domain:roid>${d.roid}</domain:roid>${status}${full ? `<domain:registrant>${esc(d.registrant)}</domain:registrant>` : ''}${contacts}${ns}${full ? subs : ''}<domain:clID>${esc(d.clID)}</domain:clID><domain:crID>${esc(d.clID)}</domain:crID><domain:crDate>${iso(d.crDate)}</domain:crDate>${d.upDate ? `<domain:upID>${esc(d.clID)}</domain:upID><domain:upDate>${iso(d.upDate)}</domain:upDate>` : ''}<domain:exDate>${iso(d.exDate)}</domain:exDate>${full ? `<domain:authInfo><domain:pw>${esc(d.authInfo)}</domain:pw></domain:authInfo>` : ''}</domain:infData>`;
         let extOut = '';
         if (d.ds.length && s.ext.has(NS.secDNS)) {
           extOut += `<secDNS:infData xmlns:secDNS="${NS.secDNS}">${d.ds.map((r) => `<secDNS:dsData><secDNS:keyTag>${r.keyTag}</secDNS:keyTag><secDNS:alg>${r.alg}</secDNS:alg><secDNS:digestType>${r.digestType}</secDNS:digestType><secDNS:digest>${r.digest}</secDNS:digest></secDNS:dsData>`).join('')}</secDNS:infData>`;
@@ -476,7 +476,9 @@ export class FakeRegistry {
           authInfo: textOf(child(obj, NS.domain, 'authInfo'), NS.domain, 'pw') ?? '',
           crDate: now,
           exDate: addYears(now, years),
-          statuses: n.startsWith('pending-') ? ['pendingCreate'] : ['ok'],
+          // Measured on OT&E: a new domain without name servers is ok + inactive, in addPeriod.
+          statuses: n.startsWith('pending-') ? ['pendingCreate'] : ns.length ? ['ok'] : ['ok', 'inactive'],
+          rgp: ['addPeriod'],
           idn: idnData ? { table: textOf(idnData, NS.idn, 'table') ?? '', uname: textOf(idnData, NS.idn, 'uname') ?? '' } : null,
           ds: children(child(ext, NS.secDNS, 'create'), NS.secDNS, 'dsData').map((r) => ({
             keyTag: textOf(r, NS.secDNS, 'keyTag') ?? '',
@@ -491,11 +493,13 @@ export class FakeRegistry {
       case 'domain:renew': {
         const d = this.sponsored(obj, me);
         const cur = textOf(obj, NS.domain, 'curExpDate');
-        if (cur !== day(d.exDate)) throw new Refusal(2306, `curExpDate ${cur} does not match the expiry date ${day(d.exDate)}`);
+        // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 with no reason.
+        if (cur !== day(d.exDate)) throw new Refusal(2004);
         const years = Number(textOf(obj, NS.domain, 'period') ?? '1');
         const ex = addYears(d.exDate, years);
-        if (ex.getTime() > addYears(new Date(), 10).getTime()) throw new Refusal(2306, 'the registration would exceed 10 years');
+        if (ex.getTime() > addYears(new Date(), 10).getTime()) throw new Refusal(2004);
         d.exDate = ex;
+        d.rgp = ['renewPeriod'];
         return this.response(1000, clTRID, `<domain:renData xmlns:domain="${NS.domain}"><domain:name>${esc(d.name)}</domain:name><domain:exDate>${iso(d.exDate)}</domain:exDate></domain:renData>`);
       }
       case 'domain:update':
@@ -503,9 +507,14 @@ export class FakeRegistry {
       case 'domain:delete': {
         const d = this.sponsored(obj, me);
         if (d.statuses.includes('clientDeleteProhibited')) throw new Refusal(2304);
+        // Measured on OT&E: inside addPeriod the delete is 1000 and the name is gone; otherwise 1001.
+        if (d.rgp.includes('addPeriod')) {
+          this.domains.delete(d.name);
+          return this.response(1000, clTRID);
+        }
         d.statuses = ['pendingDelete'];
         d.rgp = ['redemptionPeriod'];
-        return this.response(1000, clTRID);
+        return this.response(1001, clTRID);
       }
       case 'domain:transfer:request': {
         const n = textOf(obj, NS.domain, 'name') ?? '';
@@ -726,6 +735,7 @@ export class FakeRegistry {
     for (const h of children(child(add, NS.domain, 'ns'), NS.domain, 'hostObj')) {
       if (!this.hosts.has(h.text.trim())) throw new Refusal(2308, 'host association mapping references a nonexistent host name');
       d.ns.push(h.text.trim());
+      d.statuses = d.statuses.filter((x) => x !== 'inactive');
     }
     for (const c of children(add, NS.domain, 'contact')) {
       if (d.contacts.some((x) => x.type === c.attrs.type && x.id === c.text.trim())) throw new Refusal(2302, 'domain - contact association already exists');

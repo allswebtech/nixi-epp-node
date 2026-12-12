@@ -425,7 +425,7 @@ try {
 
 **EPP 2005 "string contains non-ASCII characters".** The international postal address takes printable ASCII only. The library refuses such contact data before sending and names the field; transliterate it (for example `Café` to `Cafe`).
 
-**EPP 2306 on renew.** `curExpDate` must be the domain's current expiry day. Read it with `domain.info()` and pass `info.date.exDate`.
+**EPP 2004 "Parameter value range error" on renew.** `curExpDate` must be the domain's current expiry day; the registry answers a stale one with 2004 and no reason (measured on OT&E), and so does a renew that would end more than 10 years away. Read the day with `domain.info()` and pass `info.date.exDate`. This refusal is what makes a repeated renew safe: it can never add a second year by mistake.
 
 **EPP 2308 "domain creation request references a nonexistent IDN table".** The `idnTable` is not one the registry knows. Use the IDN table identifier the registry publishes for the name's script or language.
 
