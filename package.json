@@ -1,0 +1,73 @@
+{
+  "name": "nixi-epp",
+  "version": "1.0.0",
+  "description": "EPP client for the .IN Registry (NIXI, inregistry): register and manage .in domains over EPP on the platform operated by Tucows Registry Services (TRS). Unofficial, zero dependencies, TypeScript.",
+  "keywords": [
+    "nixi",
+    "epp",
+    ".in",
+    "in-registry",
+    "inregistry",
+    "nixi-registry",
+    "tucows",
+    "tucows-registry",
+    "tucowsregistry",
+    "domain",
+    "registrar",
+    "domain-registrar",
+    "epp-client",
+    "rfc5730",
+    "dns",
+    "dnssec",
+    "india",
+    "dot-in",
+    "dot-in-domains"
+  ],
+  "homepage": "https://github.com/allswebtech/nixi-epp-node#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/allswebtech/nixi-epp-node.git"
+  },
+  "bugs": {
+    "url": "https://github.com/allswebtech/nixi-epp-node/issues"
+  },
+  "license": "MIT",
+  "author": "AllsWeb (https://www.allsweb.com)",
+  "type": "commonjs",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.cts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node scripts/test.mjs",
+    "test:package": "node --test test/package.test.mjs",
+    "bench": "node scripts/bench.mjs",
+    "check:pack": "npm pack --dry-run"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
