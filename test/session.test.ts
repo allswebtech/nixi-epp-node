@@ -78,9 +78,26 @@ describe('clTRID', () => {
     await assertDeadWithoutLogout(client, sentAfter);
   });
 
-  it('an answer without clTRID is accepted (RFC 5730 makes it optional when the server cannot read it)', async () => {
-    const { client, err } = await faulty('noClTRID');
-    assert.equal(err, null);
+  it('an answer without clTRID ends the session: protocol, retryable, nothing more sent', async () => {
+    // We always send a clTRID, and every answer in the registry's guide echoes it.
+    const { client, err, sentAfter } = await faulty('noClTRID');
+    assert.ok(failsWith('protocol', true, /answer to domain:info carries no clTRID.*out of step/)(err));
+    await assertDeadWithoutLogout(client, sentAfter);
+  });
+
+  it('a login answer without clTRID fails the connect and nothing more is sent', async () => {
+    const { client } = clientFor(fake, pki);
+    const before = fake.commands.length;
+    fake.next('noClTRID');
+    await assert.rejects(client.connect(), failsWith('protocol', true, /answer to login carries no clTRID/));
+    assert.deepEqual(fake.commands.slice(before), ['login']);
+    assert.equal(client.connected, false);
+  });
+
+  it('the greeting has no clTRID and needs none (hello still works)', async () => {
+    const { client } = clientFor(fake, pki);
+    await client.connect();
+    assert.equal((await client.hello()).serverId, 'nixi EPP Server - test');
     await client.close();
   });
 

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 Planned as 1.0.0, the first release.
 
+### Changed
+
+- An answer without a clTRID now ends the session like a wrong one: the library always sends a clTRID, and every answer in the registry's guide echoes it.
+
 ### Added
 
 - `NixiEppClient` with `connect()`, `close()`, `withSession()`, `hello()` and `health()`: one verified, mutual-TLS EPP session to the .IN Registry (production or OT&E), reused for many commands.

@@ -3,7 +3,7 @@
  *
  * connect() = credential check → TLS (mutual, verified) → greeting → login.
  * Commands run one at a time (EPP is strictly request/answer); calls made at the same time wait
- * their turn. Every answer's clTRID is checked. A desynchronised session (wrong clTRID, a bad or
+ * their turn. Every answer's clTRID is checked. A desynchronised session (wrong or missing clTRID, a bad or
  * extra frame, a deadline, result 2500–2502) is closed and nothing more is sent on it, not even
  * a logout. close() logs out first whenever the session is still in step.
  */
@@ -403,9 +403,12 @@ export class NixiEppClient {
     }
     this.#log({ type: 'command', command, clTRID, code: res.code, ms, request: maskXml(xml, secrets), response: maskXml(raw, secrets) });
     // RFC 5730 §2.6: the answer echoes the command's clTRID. Another id is the answer to some other
-    // command: reading it as this one's could turn a failed create into a "registered" one.
-    if (res.clTRID !== null && res.clTRID !== clTRID) {
-      const e = new NixiEppError('protocol', `the answer to ${command} carries clTRID "${maskText(res.clTRID.slice(0, 64), secrets)}", not "${clTRID}": the session is out of step and closed`, {
+    // command: reading it as this one's could turn a failed create into a "registered" one. We
+    // always send one and every answer in the registry's guide echoes it, so a missing one is a
+    // desync too.
+    if (res.clTRID !== clTRID) {
+      const what = res.clTRID === null ? 'carries no clTRID' : `carries clTRID "${maskText(res.clTRID.slice(0, 64), secrets)}"`;
+      const e = new NixiEppError('protocol', `the answer to ${command} ${what}, not "${clTRID}": the session is out of step and closed`, {
         clTRID,
         command,
         svTRID: res.svTRID ?? undefined,
