@@ -79,7 +79,10 @@ describe('shared EPP vectors', () => {
     it(v.name, () => assert.equal(render(v), v.xml));
   }
   it('every vector validates against the XSDs, except the one whose input the client refuses', (t) => {
-    if (!hasXmllint()) return t.skip('xmllint is not installed');
+    if (!hasXmllint()) {
+      if (process.env.NIXI_REQUIRE_XMLLINT) assert.fail('xmllint is required (NIXI_REQUIRE_XMLLINT is set)');
+      return t.skip('xmllint is not installed');
+    }
     // "login without extensions" logs in with the password "pw": RFC 5730 allows 6 to 16
     // characters, so the XSD refuses it, and NixiEppClient refuses such a password before sending.
     const invalidInput = new Set(['login without extensions']);

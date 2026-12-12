@@ -1,0 +1,49 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting. **Never paste a password, auth code, private key or certificate.** The library's logger masks secrets; paste its output, and remove your client ID, domain names and IP addresses if you prefer (use example_in, example.in, 203.0.113.10).
+        For a security problem, do not open an issue: see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: nixi-epp version
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version and OS
+      placeholder: Node.js 22.12, Ubuntu 24.04
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Registry environment
+      options: [OT&E, production, not connected (offline)]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The code you ran (shortened) and the error's kind, message and eppCode.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Masked log (optional)
+      description: Events from the `logger` option around the failure.
+      render: text

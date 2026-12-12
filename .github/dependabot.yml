@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # GitHub Actions only: the package has no runtime dependencies, and dev tools are updated by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

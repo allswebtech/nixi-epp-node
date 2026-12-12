@@ -1,0 +1,22 @@
+name: Feature request
+description: A command, an option or a doc that would help.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need to do?
+      description: The registrar task, and why the current API does not cover it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Your idea
+      description: The method or option you would like, and the EPP command or RFC section behind it if you know it.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to send a pull request for this.

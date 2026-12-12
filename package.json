@@ -63,7 +63,8 @@
     "test": "node scripts/test.mjs",
     "test:package": "node --test test/package.test.mjs",
     "bench": "node scripts/bench.mjs",
-    "check:pack": "npm pack --dry-run"
+    "check:pack": "npm pack --dry-run",
+    "check:examples": "node --check examples/check-domain.mjs && node --check examples/register-domain.mjs && node --check examples/renew-domain.mjs && node --check examples/transfer-in.mjs && node --check examples/poll-worker.mjs && node --check examples/check-credentials.mjs && node --check examples/commonjs.cjs && node node_modules/typescript/bin/tsc --ignoreConfig --noEmit --strict --skipLibCheck --target es2022 --module node20 --moduleResolution node16 --types node examples/nextjs-route.ts"
   },
   "devDependencies": {
     "@types/node": "^20.19.0",
