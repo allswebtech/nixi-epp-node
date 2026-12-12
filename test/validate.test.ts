@@ -22,7 +22,7 @@ describe('domain names', () => {
   });
 
   it('refuses other TLDs and deeper names', () => {
-    refused(() => v.domainName('example.com'), /not a \.in name/);
+    refused(() => v.domainName('example.com'), /not a name of the \.IN Registry/);
     refused(() => v.domainName('a.b.co.in'), /too many labels/);
     refused(() => v.domainName('in'), /two labels/);
   });
@@ -41,8 +41,45 @@ describe('domain names', () => {
     refused(() => v.domainName('ab--cd.in'), /positions 3 and 4/);
   });
 
-  it('asks for the A-label of an internationalised name', () => {
-    refused(() => v.domainName('भारत.in'), /A-label/);
+  it('converts an internationalised name to its A-label (node:url domainToASCII)', () => {
+    assert.equal(v.domainName('हिंदी.in'), 'xn--i1b6e8byah.in');
+    assert.equal(v.domainName('Bücher.CO.in'), 'xn--bcher-kva.co.in');
+    assert.equal(v.domainName('xn--bcher-kva.in'), 'xn--bcher-kva.in');
+    assert.equal(v.toUnicode('xn--i1b6e8byah.in'), 'हिंदी.in');
+    assert.equal(v.toUnicode('example.in'), 'example.in');
+    assert.equal(v.isIdn('xn--i1b6e8byah.in'), true);
+    assert.equal(v.isIdn('example.co.in'), false);
+  });
+
+  it('refuses an A-label that is not valid punycode', () => {
+    refused(() => v.domainName('xn--zz.in'), /not a valid A-label/);
+  });
+
+  it('refuses "--" in positions 3 and 4 of a U-label (guide #10071)', () => {
+    refused(() => v.domainName('हि--दी.in'), /positions 3 and 4/);
+  });
+
+  it('.भारत names: name.भारत only, in Unicode or A-labels', () => {
+    assert.equal(v.domainName('उदाहरण.भारत'), 'xn--p1b6ci4b4b3a.xn--h2brj9c');
+    assert.equal(v.domainName('xn--p1b6ci4b4b3a.xn--h2brj9c'), 'xn--p1b6ci4b4b3a.xn--h2brj9c');
+    assert.equal(v.toUnicode('xn--p1b6ci4b4b3a.xn--h2brj9c'), 'उदाहरण.भारत');
+    refused(() => v.domainName('a.उदाहरण.भारत'), /too many labels/);
+    refused(() => v.domainName('example.com'), /not a name of the \.IN Registry/);
+    refused(() => v.domainName('example.ভারত'), /not a name of the \.IN Registry/);
+  });
+
+  it('in-zone hosts: under .in or .भारत', () => {
+    assert.equal(v.isInZone('ns1.example.in'), true);
+    assert.equal(v.isInZone('ns1.example.co.in'), true);
+    assert.equal(v.isInZone('ns1.xn--p1b6ci4b4b3a.xn--h2brj9c'), true);
+    assert.equal(v.isInZone('ns1.example.net'), false);
+    assert.equal(v.isInZone('ns1.example.in.example.net'), false);
+  });
+
+  it('IDN table identifiers are tokens', () => {
+    assert.equal(v.idnTable('hi'), 'hi');
+    refused(() => v.idnTable(''), /idnTable/);
+    refused(() => v.idnTable('has space'), /idnTable/);
   });
 
   it('refuses non-strings', () => {
@@ -58,11 +95,76 @@ describe('host names and addresses', () => {
     refused(() => v.hostName('ns1.example.123'));
   });
 
-  it('IP addresses with their version', () => {
+  it('IP addresses with their version, in canonical form (RFC 5952 for IPv6)', () => {
     assert.deepEqual(v.ipAddress('203.0.113.10'), { ip: '203.0.113.10', version: 'v4' });
     assert.deepEqual(v.ipAddress('2001:DB8::1'), { ip: '2001:db8::1', version: 'v6' });
+    const canonical: Array<[string, string]> = [
+      ['2001:db8:0:0:5:6:7:8', '2001:db8::5:6:7:8'],
+      ['2001:0db8:0000:0000:0000:0000:0000:0001', '2001:db8::1'],
+      ['2001:db8:0:1:0:0:0:1', '2001:db8:0:1::1'],
+      ['2001:db8:0:0:1:0:0:1', '2001:db8::1:0:0:1'],
+      ['2001:db8:0:1:1:1:1:1', '2001:db8:0:1:1:1:1:1'],
+      ['0:0:0:0:0:0:0:0', '::'],
+      ['::FFFF:192.0.2.1', '::ffff:192.0.2.1'],
+    ];
+    for (const [given, want] of canonical) assert.equal(v.ipAddress(given).ip, want, given);
+    assert.deepEqual(v.ipAddresses(['2001:db8::53', '2001:db8:0:0:0:0:0:53']), ['2001:db8::53'], 'one address in two spellings is one address');
+    assert.equal(v.canonicalIp('2001:DB8:ABCD:0:0:6:7:8'), '2001:db8:abcd::6:7:8');
+    refused(() => v.ipAddress('fe80::1%eth0'), /zone/);
+    refused(() => v.ipAddress('1.02.3.4'));
     refused(() => v.ipAddress('203.0.113.256'));
     refused(() => v.ipAddress('example.in'));
+  });
+
+  it('glue: only public unicast addresses (OT&E refuses 192.0.2.0/24 with 2306)', () => {
+    const special: Array<[string, RegExp]> = [
+      ['0.0.0.0', /unspecified/],
+      ['0.1.2.3', /this network/],
+      ['10.1.2.3', /private/],
+      ['100.64.0.1', /carrier-grade NAT/],
+      ['127.0.0.1', /loopback/],
+      ['169.254.1.1', /link-local/],
+      ['172.16.0.1', /private/],
+      ['172.31.255.255', /private/],
+      ['192.0.0.8', /IETF protocol/],
+      ['192.0.2.53', /documentation \(TEST-NET-1, RFC 5737\)/],
+      ['192.88.99.1', /6to4/],
+      ['192.168.1.1', /private/],
+      ['198.18.0.1', /benchmarking/],
+      ['198.19.255.255', /benchmarking/],
+      ['198.51.100.7', /TEST-NET-2/],
+      ['203.0.113.10', /TEST-NET-3/],
+      ['224.0.0.1', /multicast/],
+      ['239.255.255.255', /multicast/],
+      ['240.0.0.1', /reserved/],
+      ['255.255.255.255', /reserved/],
+      ['::', /unspecified/],
+      ['::1', /loopback/],
+      ['::ffff:192.0.2.1', /IPv4-mapped/],
+      ['fc00::1', /unique local/],
+      ['fd12:3456::1', /unique local/],
+      ['fe80::1', /link-local/],
+      ['fec0::1', /site-local/],
+      ['ff02::1', /multicast/],
+      ['2001:db8::53', /documentation \(RFC 3849\)/],
+      ['2001:DB8:ffff::1', /documentation/],
+      ['3fff::1', /documentation \(RFC 9637\)/],
+      ['2001::1', /Teredo/],
+      ['2001:2::1', /benchmarking/],
+      ['2001:10::1', /ORCHID/],
+      ['2001:20::1', /ORCHIDv2/],
+      ['100::1', /not a global unicast/],
+      ['64:ff9b::192.0.2.1', /not a global unicast/],
+      ['4000::1', /not a global unicast/],
+    ];
+    for (const [ip, why] of special) refused(() => v.publicAddress(ip), why);
+    // The rule table itself is checked against the IANA registries in final-review.test.ts; an
+    // allowed address is shown with the test option, so no test names a routable address.
+    for (const ip of ['192.0.2.1', '198.51.100.255', '203.0.113.10', '2001:db8::10', '3fff:fff::1']) assert.equal(v.publicAddress(ip, 'address', { documentation: true }), ip);
+    assert.deepEqual(v.hostAddresses(['203.0.113.10', '2001:db8::10'], 'addrs', { documentation: true }), ['203.0.113.10', '2001:db8::10']);
+    refused(() => v.hostAddresses(['203.0.113.10', '2001:db8::10']), /addrs 203\.0\.113\.10 is a documentation \(TEST-NET-3, RFC 5737\)/);
+    // Removing a wrong address must stay possible: plain syntax only.
+    assert.deepEqual(v.ipAddresses(['192.0.2.1']), ['192.0.2.1']);
   });
 
   it('at most 13 name servers, duplicates folded', () => {

@@ -54,10 +54,12 @@ describe('generators', () => {
   it('contact ids start with the prefix and fit EPP', () => {
     for (let i = 0; i < 200; i++) {
       const id = generateContactId('ex');
-      assert.match(id, /^EX_[A-Z0-9]{10}$/);
+      // Lower case: the registry stores contact ids in lower case.
+      assert.match(id, /^ex_[a-z0-9]{10}$/);
       assert.equal(v.contactId(id), id);
     }
-    assert.match(generateContactId(), /^[A-Z0-9]{12}$/);
+    assert.match(generateContactId(), /^[a-z0-9]{12}$/);
+    assert.match(generateContactId('EX'), /^ex_/);
     assert.equal(generateContactId('ABCDEFGH').length, 16);
     assert.throws(() => generateContactId('bad-prefix'));
   });

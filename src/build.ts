@@ -23,10 +23,10 @@ export function hello(): string {
   return `${HEAD}<hello/></epp>`;
 }
 
-export function login(args: { clID: string; pw: string; objURIs: readonly string[]; extURIs: readonly string[] }, clTRID: string): string {
+export function login(args: { clID: string; pw: string; newPW?: string; objURIs: readonly string[]; extURIs: readonly string[] }, clTRID: string): string {
   const ext = args.extURIs.length ? `<svcExtension>${each('extURI', args.extURIs)}</svcExtension>` : '';
   return command(
-    `<login>${t('clID', args.clID)}${t('pw', args.pw)}<options><version>1.0</version><lang>en</lang></options><svcs>${each('objURI', args.objURIs)}${ext}</svcs></login>`,
+    `<login>${t('clID', args.clID)}${t('pw', args.pw)}${args.newPW !== undefined ? t('newPW', args.newPW) : ''}<options><version>1.0</version><lang>en</lang></options><svcs>${each('objURI', args.objURIs)}${ext}</svcs></login>`,
     clTRID,
   );
 }
@@ -85,11 +85,16 @@ export interface DomainCreateArgs {
   authInfo: string;
   dsData?: readonly DsData[];
   fee?: { amount: string; currency?: string };
+  /** idn-1.0 data for an internationalised name. */
+  idn?: { table: string; uname: string };
 }
 
 export function domainCreate(a: DomainCreateArgs, clTRID: string): string {
   const contacts = (['admin', 'tech', 'billing'] as const).flatMap((type) => (a.contacts[type] ? [{ type, id: a.contacts[type]! }] : []));
-  const ext = (a.dsData && a.dsData.length ? `<secDNS:create${xmlns('secDNS')}>${dsEls(a.dsData)}</secDNS:create>` : '') + feeTransform('create', a.fee);
+  const ext =
+    (a.dsData && a.dsData.length ? `<secDNS:create${xmlns('secDNS')}>${dsEls(a.dsData)}</secDNS:create>` : '') +
+    (a.idn ? `<idn:data${xmlns('idn')}>${t('idn:table', a.idn.table)}${t('idn:uname', a.idn.uname)}</idn:data>` : '') +
+    feeTransform('create', a.fee);
   return command(
     `<create>${open(D, 'create')}${t('domain:name', a.name)}${period('domain', a.years)}${nsBlock(a.nameservers)}${t('domain:registrant', a.registrant)}${contactEls(contacts)}${pw('domain', a.authInfo)}</domain:create></create>`,
     clTRID,

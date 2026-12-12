@@ -3,9 +3,13 @@
  *
  * connect() = credential check → TLS (mutual, verified) → greeting → login.
  * Commands run one at a time (EPP is strictly request/answer); calls made at the same time wait
- * their turn. Every answer's clTRID is checked. A desynchronised session (wrong clTRID, a bad or
- * extra frame, a deadline, result 2500–2502) is closed and nothing more is sent on it, not even
- * a logout. close() logs out first whenever the session is still in step.
+ * their turn. Every answer must echo its command's clTRID. A desynchronised session (wrong or
+ * missing clTRID, a bad or extra frame, a deadline, result 2500–2502) is closed and nothing more
+ * is sent on it, not even a logout. close() logs out first whenever the session is still in step.
+ *
+ * One client = one session. withSession() batches and health() share it: each holds it while it
+ * runs, and the last one to finish closes it, unless connect() opened it (then close() does,
+ * once no batch holds it any more).
  */
 import { performance } from 'node:perf_hooks';
 
@@ -22,11 +26,13 @@ import { maskText, maskXml, secretsInXml } from './mask.js';
 import { DEFAULT_PORT, EXTENSION_URIS, HOSTS, OBJECT_URIS } from './namespaces.js';
 import { ProtocolError, parseGreeting, parseResponse, type Response } from './parse.js';
 import { PollCommands } from './poll.js';
-import type { Runner } from './runner.js';
-import type { Environment, Greeting, HealthReport, LogEvent, NixiEppOptions } from './types.js';
+import { meta, type Runner } from './runner.js';
+import type { Environment, Greeting, HealthReport, LogEvent, NixiEppOptions, ResultMeta } from './types.js';
 import * as v from './validate.js';
 
 const DEFAULT_CONNECT_S = 10;
+/** The README answer on which IDN names the registry takes, per TLD (measured on OT&E). */
+const IDN_FAQ = 'https://github.com/allswebtech/nixi-epp-node#does-it-support-internationalised-idn-domain-names';
 const DEFAULT_READ_S = 30;
 
 interface Resolved {
@@ -45,6 +51,7 @@ interface Resolved {
   logger: ((event: LogEvent) => void) | undefined;
   clTRIDPrefix: string;
   contactIdPrefix: string;
+  allowDocumentationAddresses: boolean;
 }
 
 function asConfig<T>(fn: () => T): T {
@@ -75,6 +82,10 @@ function resolve(o: NixiEppOptions): Resolved {
   if (o.port !== undefined && (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535)) throw new NixiEppError('config', 'port must be a whole number from 1 to 65535');
   if (o.logger !== undefined && typeof o.logger !== 'function') throw new NixiEppError('config', 'logger must be a function');
   if (o.timeouts !== undefined && (o.timeouts === null || typeof o.timeouts !== 'object')) throw new NixiEppError('config', 'timeouts must be an object { connect, read } in seconds');
+  if (o.allowDocumentationAddresses !== undefined && typeof o.allowDocumentationAddresses !== 'boolean') throw new NixiEppError('config', 'allowDocumentationAddresses must be true or false');
+  if (o.allowDocumentationAddresses && o.host === undefined) {
+    throw new NixiEppError('config', 'allowDocumentationAddresses is for a test registry: it needs host (and caFile), and the .IN Registry refuses documentation addresses anyway');
+  }
   return {
     environment: o.environment,
     clientId: asConfig(() => v.clientId(o.clientId)),
@@ -91,6 +102,7 @@ function resolve(o: NixiEppOptions): Resolved {
     logger: o.logger,
     clTRIDPrefix: asConfig(() => v.prefix(o.clTRIDPrefix ?? 'NIXI', 'clTRIDPrefix', 16)) || 'NIXI',
     contactIdPrefix: asConfig(() => v.prefix(o.contactIdPrefix ?? '', 'contactIdPrefix', 8)),
+    allowDocumentationAddresses: o.allowDocumentationAddresses === true,
   };
 }
 
@@ -116,6 +128,11 @@ export class NixiEppClient {
   #dead: NixiEppError | null = null;
   #tail: Promise<unknown> = Promise.resolve();
   #timings = { connectMs: 0, loginMs: 0, loginCode: 0 };
+  #loginMeta: ResultMeta | null = null;
+  /** withSession() batches and health() calls holding the session right now. */
+  #leases = 0;
+  /** connect() (or changePassword()) opened the session, so only close() ends it. */
+  #held = false;
 
   /** Checks the options only; nothing is read or connected until `connect()`. */
   constructor(options: NixiEppOptions) {
@@ -129,6 +146,7 @@ export class NixiEppClient {
       fault: (message) => this.#fault(message),
       clientId: this.#o.clientId,
       contactIdPrefix: this.#o.contactIdPrefix,
+      allowDocumentationAddresses: this.#o.allowDocumentationAddresses,
     };
     this.domain = new DomainCommands(runner);
     this.contact = new ContactCommands(runner);
@@ -153,24 +171,69 @@ export class NixiEppClient {
 
   // ─── session ───────────────────────────────────────────────────────────
 
-  /** Check the credentials, open TLS, read the greeting and log in. Returns the greeting. Does nothing when already connected. */
+  /**
+   * Check the credentials, open TLS, read the greeting and log in. Returns the greeting. Does
+   * nothing when already connected. The session stays open until `close()`.
+   */
   connect(): Promise<Greeting> {
-    return this.#exclusive(() => this.#connect());
+    return this.#exclusive(async () => {
+      const greeting = await this.#connect();
+      this.#held = true;
+      return greeting;
+    });
   }
 
-  /** Log out (when the session is still in step) and close. Never throws; safe to call twice. */
+  /**
+   * Log out (when the session is still in step) and close. Never throws; safe to call twice.
+   * While `withSession()` batches or `health()` still hold the session, it closes when the last
+   * of them ends.
+   */
   close(): Promise<void> {
-    return this.#exclusive(() => this.#close());
+    return this.#exclusive(async () => {
+      this.#held = false;
+      if (this.#leases === 0) await this.#close();
+    });
   }
 
-  /** connect → fn(client) → close, whatever fn does (a failed fn still logs out when the session is in step). */
+  /**
+   * Run `fn` on the session: opens it when needed, and closes it afterwards, whatever fn does (a
+   * failed fn still logs out when the session is in step). Batches running at the same time share
+   * the one session, and the last one to finish closes it; a session opened with `connect()` stays
+   * open.
+   */
   async withSession<T>(fn: (client: this) => Promise<T> | T): Promise<T> {
-    await this.connect();
+    this.#leases++;
     try {
+      await this.#exclusive(() => this.#connect());
       return await fn(this);
     } finally {
-      await this.close();
+      await this.#release();
     }
+  }
+
+  /**
+   * Change the EPP password: logs in with `<newPW>` (RFC 5730 §2.9.1.1). An open session is logged
+   * out first; the new session stays open, and every later login uses the new password. The new
+   * password follows the same rules (6 to 16 characters; the registry has no loginSec).
+   */
+  async changePassword(newPassword: string): Promise<ResultMeta> {
+    const next = v.password(newPassword, 'newPassword');
+    if (next === this.#o.password) throw new NixiEppError('validation', 'newPassword must differ from the current password');
+    return this.#exclusive(async () => {
+      await this.#close();
+      this.#held = true;
+      if (!this.#secrets.includes(next)) this.#secrets.push(next);
+      try {
+        await this.#connect(next);
+      } catch (err) {
+        if (isNixiEppError(err) && ['timeout', 'transport', 'protocol'].includes(err.kind)) {
+          throw new NixiEppError(err.kind, `${err.message}. The registry may or may not have changed the password: if the current password is refused at the next connect(), the new one is in force.`, { clTRID: err.clTRID, command: err.command, retryable: err.retryable, cause: err });
+        }
+        throw err;
+      }
+      this.#o.password = next;
+      return this.#loginMeta!;
+    });
   }
 
   /** EPP `<hello>`: the registry answers with its greeting. Keeps an idle session alive (the registry ends it after 30 s). */
@@ -178,31 +241,49 @@ export class NixiEppClient {
     return this.#exclusive(() => this.#hello());
   }
 
-  /** Greeting plus timings: connect and login of the session (opened here, and closed again, when none is open), and one hello. */
+  /**
+   * Greeting plus timings: connect and login of the session, and one hello. Uses the open session
+   * like a `withSession()` batch would; when none is open, opens one and closes it again.
+   */
   async health(): Promise<HealthReport> {
     const t0 = performance.now();
-    const opened = !this.connected;
-    if (opened) await this.connect();
+    this.#leases++;
+    let opened: boolean;
     let greeting: Greeting;
     let helloMs: number;
+    let timings: { connectMs: number; loginMs: number; loginCode: number };
     try {
+      opened = await this.#exclusive(async () => {
+        const was = this.connected;
+        await this.#connect();
+        return !was;
+      });
       const h0 = performance.now();
       greeting = await this.hello();
       helloMs = Math.round(performance.now() - h0);
+      timings = { ...this.#timings };
     } finally {
-      if (opened) await this.close();
+      await this.#release();
     }
     return {
       greeting,
-      loginCode: opened ? this.#timings.loginCode : null,
-      connectMs: this.#timings.connectMs,
-      loginMs: this.#timings.loginMs,
+      loginCode: opened ? timings.loginCode : null,
+      connectMs: timings.connectMs,
+      loginMs: timings.loginMs,
       helloMs,
       totalMs: Math.round(performance.now() - t0),
     };
   }
 
   // ─── internals ─────────────────────────────────────────────────────────
+
+  /** End a withSession()/health() hold; the last one closes a session that connect() did not open. */
+  #release(): Promise<void> {
+    this.#leases--;
+    return this.#exclusive(async () => {
+      if (this.#leases === 0 && !this.#held) await this.#close();
+    });
+  }
 
   #exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.#tail.then(fn, fn);
@@ -236,7 +317,7 @@ export class NixiEppClient {
     };
   }
 
-  async #connect(): Promise<Greeting> {
+  async #connect(newPassword?: string): Promise<Greeting> {
     if (this.connected) return this.#greeting!;
     this.#teardown();
     const o = this.#o;
@@ -278,8 +359,13 @@ export class NixiEppClient {
     const extURIs = EXTENSION_URIS.filter((u) => greeting.extURIs.includes(u));
     const l0 = performance.now();
     try {
-      const res = await this.#send('login', (id) => build.login({ clID: o.clientId, pw: o.password, objURIs: objURIs.length ? objURIs : [...OBJECT_URIS], extURIs }, id), 'login');
+      const res = await this.#send(
+        'login',
+        (id) => build.login({ clID: o.clientId, pw: o.password, ...(newPassword !== undefined ? { newPW: newPassword } : {}), objURIs: objURIs.length ? objURIs : [...OBJECT_URIS], extURIs }, id),
+        'login',
+      );
       this.#timings = { connectMs, loginMs: Math.round(performance.now() - l0), loginCode: res.code };
+      this.#loginMeta = meta(res);
     } catch (err) {
       await conn.end(200);
       this.#conn = null;
@@ -403,17 +489,16 @@ export class NixiEppClient {
     }
     this.#log({ type: 'command', command, clTRID, code: res.code, ms, request: maskXml(xml, secrets), response: maskXml(raw, secrets) });
     // RFC 5730 §2.6: the answer echoes the command's clTRID. Another id is the answer to some other
-    // command: reading it as this one's could turn a failed create into a "registered" one.
-    if (res.clTRID !== null && res.clTRID !== clTRID) {
-      const e = new NixiEppError('protocol', `the answer to ${command} carries clTRID "${maskText(res.clTRID.slice(0, 64), secrets)}", not "${clTRID}": the session is out of step and closed`, {
-        clTRID,
-        command,
-        svTRID: res.svTRID ?? undefined,
-      });
+    // command: reading it as this one's could turn a failed create into a "registered" one. We
+    // always send one and every answer in the registry's guide echoes it, so a missing one is a
+    // desync too. Nothing of such an answer (its code, its svTRID) is reported as this command's.
+    if (res.clTRID !== clTRID) {
+      const what = res.clTRID === null ? 'carries no clTRID' : `carries clTRID "${maskText(res.clTRID.slice(0, 64), secrets)}"`;
+      const sv = res.svTRID ? ` (svTRID "${maskText(res.svTRID.slice(0, 64), secrets)}")` : '';
+      const e = new NixiEppError('protocol', `the answer to ${command} ${what}${sv}, not "${clTRID}": the session is out of step and closed`, { clTRID, command });
       this.#kill(e);
       throw e;
     }
-    res.clTRID = clTRID;
     const code = res.code;
     if (code >= 2500 && code <= 2502) {
       // The registry ends the session itself: nothing more is sent on it.
@@ -437,6 +522,24 @@ export class NixiEppClient {
     }
     if (code === 2502) {
       return new NixiEppError('command', `${base}. The registry allows at most 10 sessions per registrar: close idle sessions or reuse one client.`, details);
+    }
+    if (command === 'domain:renew' && (code === 2004 || code === 2306)) {
+      // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 "Parameter value range error",
+      // reason "cannot renew <name> - incorrect expiry date: <expiry> vs <curExpDate> 00:00:00".
+      return new NixiEppError(
+        'command',
+        `${command}: ${base}. The registry answers this when curExpDate is not the current expiry day (read it with domain.info(name).date.exDate), or when the new expiry would be more than 10 years away.`,
+        details,
+      );
+    }
+    if (command === 'domain:create' && code === 2004 && reasons.some((r) => /idn table .* invalid for this tld|idn_table required for idn/i.test(r))) {
+      // Measured on OT&E (12 Dec 2026): .in answers both; .भारत takes table "hi" and needs a table.
+      const required = reasons.some((r) => /idn_table required/i.test(r));
+      return new NixiEppError(
+        'command',
+        `${command}: ${base}. ${required ? 'The registry needs the idn extension for this name: pass idnTable.' : 'The registry does not take this IDN table for this TLD: use a table it lists for the TLD.'} What the registry takes per TLD: ${IDN_FAQ}`,
+        details,
+      );
     }
     return new NixiEppError('command', `${command}: ${base}`, details);
   }

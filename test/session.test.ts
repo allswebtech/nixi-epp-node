@@ -78,9 +78,26 @@ describe('clTRID', () => {
     await assertDeadWithoutLogout(client, sentAfter);
   });
 
-  it('an answer without clTRID is accepted (RFC 5730 makes it optional when the server cannot read it)', async () => {
-    const { client, err } = await faulty('noClTRID');
-    assert.equal(err, null);
+  it('an answer without clTRID ends the session: protocol, retryable, nothing more sent', async () => {
+    // We always send a clTRID, and every answer in the registry's guide echoes it.
+    const { client, err, sentAfter } = await faulty('noClTRID');
+    assert.ok(failsWith('protocol', true, /answer to domain:info carries no clTRID.*out of step/)(err));
+    await assertDeadWithoutLogout(client, sentAfter);
+  });
+
+  it('a login answer without clTRID fails the connect and nothing more is sent', async () => {
+    const { client } = clientFor(fake, pki);
+    const before = fake.commands.length;
+    fake.next('noClTRID');
+    await assert.rejects(client.connect(), failsWith('protocol', true, /answer to login carries no clTRID/));
+    assert.deepEqual(fake.commands.slice(before), ['login']);
+    assert.equal(client.connected, false);
+  });
+
+  it('the greeting has no clTRID and needs none (hello still works)', async () => {
+    const { client } = clientFor(fake, pki);
+    await client.connect();
+    assert.equal((await client.hello()).serverId, 'nixi EPP Server - test');
     await client.close();
   });
 
@@ -420,5 +437,73 @@ describe('secrets never leak', () => {
       },
     });
     assert.equal((await client.withSession((c) => c.domain.info('example.in'))).name, 'example.in');
+  });
+});
+
+describe('password change (<newPW> at login, RFC 5730 §2.9.1.1)', () => {
+  let reg: FakeRegistry;
+  before(async () => {
+    reg = await FakeRegistry.start({ pki });
+  });
+  after(() => reg.close());
+
+  it('changes the password; the session stays open and later logins use the new one', async () => {
+    const { client, events } = clientFor(reg, pki);
+    const res = await client.changePassword('N3w-Pass-0001');
+    assert.equal(res.code, 1000);
+    assert.match(res.clTRID, /^NIXI-login-/);
+    assert.equal(reg.password, 'N3w-Pass-0001');
+    assert.ok(client.connected);
+    const login = reg.received.filter((x) => x.includes('<login>')).at(-1)!;
+    assert.match(login, /<pw>Ex4mple-Pass!<\/pw><newPW>N3w-Pass-0001<\/newPW><options>/);
+    await client.close();
+    await client.connect();
+    assert.ok(client.connected);
+    await client.close();
+    const all = JSON.stringify(events);
+    assert.ok(!all.includes('N3w-Pass-0001') && !all.includes(PASSWORD), 'a password reached the log');
+    assert.ok(events.some((e) => e.command === 'login' && /<newPW>\*\*\*\*<\/newPW>/.test(e.request ?? '')));
+    // The old password no longer works.
+    await assert.rejects(clientFor(reg, pki).client.connect(), failsWith('auth', false));
+    reg.password = PASSWORD;
+  });
+
+  it('on an open session: logs out first, then logs in with the new password', async () => {
+    const { client } = clientFor(reg, pki);
+    await client.connect();
+    const before = reg.commands.length;
+    await client.changePassword('N3w-Pass-0002');
+    assert.deepEqual(reg.commands.slice(before), ['logout', 'login']);
+    assert.equal(reg.password, 'N3w-Pass-0002');
+    await client.close();
+    reg.password = PASSWORD;
+  });
+
+  it('refuses a new password over 16 characters (no loginSec), too short, or equal to the current one, before sending', async () => {
+    const { client } = clientFor(reg, pki);
+    const before = reg.received.length;
+    await assert.rejects(client.changePassword('a-very-long-new-password'), failsWith('validation', false, /newPassword is longer than 16 characters.*RFC 8807/));
+    await assert.rejects(client.changePassword('short'), failsWith('validation', false, /6 to 16/));
+    await assert.rejects(client.changePassword(PASSWORD), failsWith('validation', false, /differ from the current password/));
+    assert.equal(reg.received.length, before);
+  });
+
+  it('a refused change keeps the old password', async () => {
+    const { client } = clientFor(reg, pki);
+    reg.next({ code: 2200 });
+    await assert.rejects(client.changePassword('N3w-Pass-0003'), failsWith('auth', false));
+    assert.equal(reg.password, PASSWORD);
+    await client.connect();
+    assert.ok(client.connected);
+    await client.close();
+  });
+
+  it('a lost answer says the outcome is unknown, and never quotes either password', async () => {
+    const { client } = clientFor(reg, pki, { timeouts: { connect: 5, read: 0.3 } });
+    reg.next('silent');
+    const err = await client.changePassword('N3w-Pass-0004').catch((e: unknown) => e as Error);
+    assert.ok(failsWith('timeout', true, /may or may not have changed the password/)(err));
+    assert.ok(!err.message.includes('N3w-Pass-0004') && !err.message.includes(PASSWORD));
+    reg.password = PASSWORD;
   });
 });

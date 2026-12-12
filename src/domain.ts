@@ -1,5 +1,5 @@
 import * as build from './build.js';
-import { invalid } from './errors.js';
+import { invalid, isNixiEppError } from './errors.js';
 import { pickMeta, ensureHosts } from './host.js';
 import { generateAuthCode } from './ids.js';
 import { NS } from './namespaces.js';
@@ -20,6 +20,7 @@ import type {
   DomainUpdate,
   FeeAgreement,
   FeeCheck,
+  IsOursMatch,
   RestoreReport,
   RestoreResult,
   SetContactsInput,
@@ -82,7 +83,7 @@ export class DomainCommands {
         for (const item of checkItems(res, NS.domain, 'name')) {
           const name = item.key.toLowerCase();
           const price = fees?.get(name);
-          found.set(name, { name, available: item.available, reason: item.reason, ...(price ? { fee: price } : {}) });
+          found.set(name, { name, uname: v.toUnicode(name), available: item.available, reason: item.reason, ...(price ? { fee: price } : {}) });
         }
       }
       return { ...meta(last!), domains: list.flatMap((n) => found.get(n) ?? []) };
@@ -102,9 +103,13 @@ export class DomainCommands {
     const d = resData(res, NS.domain, 'infData');
     if (!d) throw this.#r.fault('domain:info answered without domain:infData');
     const contacts: DomainContacts = {};
+    const contactList: Array<{ type: ContactType; id: string }> = [];
     for (const c of children(d, NS.domain, 'contact')) {
       const type = c.attrs.type as ContactType;
-      if (CONTACT_TYPES.includes(type) && !contacts[type]) contacts[type] = c.text.trim();
+      const id = c.text.trim();
+      if (!CONTACT_TYPES.includes(type) || !id) continue;
+      contactList.push({ type, id });
+      contacts[type] ??= id;
     }
     const ns = child(d, NS.domain, 'ns');
     const nameservers = [
@@ -117,14 +122,20 @@ export class DomainCommands {
     const exDate = iso('exDate');
     const trDate = iso('trDate');
     const clID = textOf(d, NS.domain, 'clID');
+    const infoName = (textOf(d, NS.domain, 'name') ?? name).toLowerCase();
+    const idn = child(res.extension, NS.idn, 'data');
     return {
       ...meta(res),
-      name: (textOf(d, NS.domain, 'name') ?? name).toLowerCase(),
+      name: infoName,
+      // From the A-label, never from the registry's <idn:uname>: OT&E echoes U-labels garbled.
+      uname: v.toUnicode(infoName),
+      idnTable: textOf(idn, NS.idn, 'table'),
       roid: textOf(d, NS.domain, 'roid'),
       statuses: statusesOf(d, NS.domain),
       rgpStatuses: rgpStatusesOf(res),
       registrant: textOf(d, NS.domain, 'registrant'),
       contacts,
+      contactList,
       nameservers,
       hosts: children(d, NS.domain, 'host').map((h) => h.text.trim().toLowerCase()),
       clID,
@@ -141,6 +152,34 @@ export class DomainCommands {
     };
   }
 
+  /**
+   * Is this name held by this registrar, and (when given) with this registrant and created at or
+   * after this moment? For the retry of a create whose answer was lost (a timeout): the retry
+   * answers 2302 "object exists" either because the first create landed or because someone else
+   * holds the name, and only this tells them apart. A name that does not exist, or that another
+   * registrar holds, is false.
+   */
+  async isOurs(name: string, match: IsOursMatch = {}): Promise<boolean> {
+    const n = v.domainName(name);
+    if (!match || typeof match !== 'object') throw invalid('match must be an object { registrant, createdAfter }');
+    const registrant = match.registrant === undefined ? undefined : v.contactId(match.registrant, 'registrant');
+    const after = match.createdAfter === undefined ? undefined : Date.parse(v.dateTime(match.createdAfter, 'createdAfter'));
+    return this.#r.exclusive(async () => {
+      let info: DomainInfo;
+      try {
+        info = await this.#info(n);
+      } catch (err) {
+        // 2303: no such domain; 2201: a registry that refuses info to a non-sponsor.
+        if (isNixiEppError(err) && err.kind === 'command' && (err.eppCode === 2303 || err.eppCode === 2201)) return false;
+        throw err;
+      }
+      if (!info.sponsored) return false;
+      if (registrant !== undefined && info.registrant?.toLowerCase() !== registrant.toLowerCase()) return false;
+      if (after !== undefined && (info.crDate === null || Date.parse(info.crDate) < after)) return false;
+      return true;
+    });
+  }
+
   /** Register a domain. The name servers must exist as host objects (see `host.ensure`). */
   async create(input: DomainCreateInput): Promise<DomainCreateResult> {
     if (!input || typeof input !== 'object') throw invalid('create takes an object { name, years, registrant, contacts, … }');
@@ -154,16 +193,26 @@ export class DomainCommands {
     const authInfo = input.authInfo === undefined ? generateAuthCode() : v.authInfo(input.authInfo);
     const dsData = input.dsData === undefined ? [] : v.dsData(input.dsData);
     const fee = feeOption(input.fee);
+    let idn: { table: string; uname: string } | undefined;
+    if (input.idnTable !== undefined) {
+      // idn-1.0 (guide §5.3): the table and the U-label, sent only when a table is given. OT&E
+      // refused table "hi" for .in (2004 "idn table hin_deva invalid for this tld", 12 Dec 2026),
+      // so the library leaves the choice to the caller and the registry.
+      if (!v.isIdn(name)) throw invalid('idnTable is only for an internationalised name');
+      idn = { table: v.idnTable(input.idnTable), uname: v.toUnicode(name) };
+    }
     return this.#r.exclusive(async () => {
+      if (idn) this.#r.needExtension(NS.idn, 'an internationalised name');
       if (dsData.length) this.#r.needExtension(NS.secDNS, 'DS records');
       if (fee) this.#r.needExtension(NS.fee, 'a fee');
-      const res = await this.#r.send('domain:create', (id) => build.domainCreate({ name, years, nameservers, registrant, contacts, authInfo, dsData, fee }, id));
+      const res = await this.#r.send('domain:create', (id) => build.domainCreate({ name, years, nameservers, registrant, contacts, authInfo, dsData, fee, idn }, id));
       const d = resData(res, NS.domain, 'creData');
       const crDate = isoDate(textOf(d, NS.domain, 'crDate'));
       const exDate = isoDate(textOf(d, NS.domain, 'exDate'));
       return {
         ...meta(res),
         name: (textOf(d, NS.domain, 'name') ?? name).toLowerCase(),
+        uname: v.toUnicode((textOf(d, NS.domain, 'name') ?? name).toLowerCase()),
         crDate,
         exDate,
         date: { crDate: dayOf(crDate), exDate: dayOf(exDate) },
@@ -187,7 +236,7 @@ export class DomainCommands {
       if (fee) this.#r.needExtension(NS.fee, 'a fee');
       const res = await this.#r.send('domain:renew', (id) => build.domainRenew({ name: n, curExpDate: cur, years: y, fee }, id));
       const exDate = isoDate(textOf(resData(res, NS.domain, 'renData'), NS.domain, 'exDate'));
-      return { ...meta(res), name: n, exDate, date: { exDate: dayOf(exDate) }, pending: res.code === 1001, fee: feeCharged(res, 'renData') };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), exDate, date: { exDate: dayOf(exDate) }, pending: res.code === 1001, fee: feeCharged(res, 'renData') };
     });
   }
 
@@ -220,7 +269,7 @@ export class DomainCommands {
     return this.#r.exclusive(async () => {
       if (secDNS) this.#r.needExtension(NS.secDNS, 'DS records');
       const res = await this.#r.send('domain:update', (id) => build.domainUpdate({ name: n, add, rem, chg, secDNS }, id));
-      return { ...meta(res), name: n, pending: res.code === 1001 };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), pending: res.code === 1001 };
     });
   }
 
@@ -228,7 +277,7 @@ export class DomainCommands {
     const n = v.domainName(name);
     return this.#r.exclusive(async () => {
       const res = await this.#r.send('domain:delete', (id) => build.domainDelete(n, id));
-      return { ...meta(res), name: n, pending: res.code === 1001 };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), pending: res.code === 1001 };
     });
   }
 
@@ -237,7 +286,7 @@ export class DomainCommands {
       if (fee) this.#r.needExtension(NS.fee, 'a fee');
       const res = await this.#r.send(`domain:transfer:${op}`, (id) => build.domainTransfer({ op, name, authInfo, years, fee }, id));
       const data = transferData(resData(res, NS.domain, 'trnData'));
-      return { ...meta(res), ...data, name: data.name || name, pending: res.code === 1001 || data.trStatus === 'pending', fee: feeCharged(res, 'trnData') };
+      return { ...meta(res), ...data, name: data.name || name, uname: v.toUnicode(data.name || name), pending: res.code === 1001 || data.trStatus === 'pending', fee: feeCharged(res, 'trnData') };
     });
   }
 
@@ -279,7 +328,7 @@ export class DomainCommands {
       this.#r.needExtension(NS.rgp, 'a restore');
       if (fee) this.#r.needExtension(NS.fee, 'a fee');
       const res = await this.#r.send('domain:restore', (id) => build.domainRestore(n, id, fee));
-      return { ...meta(res), name: n, rgpStatuses: rgpStatusesOf(res), pending: res.code === 1001 || rgpStatusesOf(res).includes('pendingRestore'), fee: feeCharged(res, 'updData') };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), rgpStatuses: rgpStatusesOf(res), pending: res.code === 1001 || rgpStatusesOf(res).includes('pendingRestore'), fee: feeCharged(res, 'updData') };
     });
   }
 
@@ -290,7 +339,7 @@ export class DomainCommands {
     return this.#r.exclusive(async () => {
       this.#r.needExtension(NS.rgp, 'a restore report');
       const res = await this.#r.send('domain:restore:report', (id) => build.domainRestoreReport(n, r, id));
-      return { ...meta(res), name: n, pending: res.code === 1001 };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), pending: res.code === 1001 };
     });
   }
 
@@ -308,10 +357,10 @@ export class DomainCommands {
       const info = await this.#info(n);
       const added = wanted.filter((h) => !info.nameservers.includes(h));
       const removed = info.nameservers.filter((h) => !wanted.includes(h));
-      if (!added.length && !removed.length) return { ...pickMeta(info), name: n, added, removed, hostsCreated: [] };
+      if (!added.length && !removed.length) return { ...pickMeta(info), name: n, uname: v.toUnicode(n), added, removed, hostsCreated: [] };
       const hosts = await ensureHosts(this.#r, added);
       const res = await this.#r.send('domain:update', (id) => build.domainUpdate({ name: n, add: { nameservers: added }, rem: { nameservers: removed } }, id));
-      return { ...meta(res), name: n, added, removed, hostsCreated: hosts.created };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), added, removed, hostsCreated: hosts.created };
     });
   }
 
@@ -321,39 +370,58 @@ export class DomainCommands {
     if (typeof locked !== 'boolean') throw invalid('locked must be true or false');
     return this.#r.exclusive(async () => {
       const info = await this.#info(n);
-      if (info.statuses.includes(LOCK) === locked) return { ...pickMeta(info), name: n, locked, changed: false };
+      if (info.statuses.includes(LOCK) === locked) return { ...pickMeta(info), name: n, uname: v.toUnicode(n), locked, changed: false };
       const res = await this.#r.send('domain:update', (id) => build.domainUpdate(locked ? { name: n, add: { statuses: [LOCK] } } : { name: n, rem: { statuses: [LOCK] } }, id));
-      return { ...meta(res), name: n, locked, changed: true };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), locked, changed: true };
     });
   }
 
-  /** Put these contacts in their roles (one update for what differs). */
+  /**
+   * Give each role exactly these contacts (one id, or a list), in one update for what differs:
+   * every other contact of that role is removed. Roles left out stay as they are.
+   */
   async setContacts(name: string, roles: SetContactsInput): Promise<SetContactsResult> {
     const n = v.domainName(name);
     if (!roles || typeof roles !== 'object') throw invalid('roles must be an object { registrant, admin, tech, billing }');
     const registrant = roles.registrant === undefined ? undefined : v.contactId(roles.registrant, 'registrant');
-    const want: DomainContacts = {};
-    for (const type of CONTACT_TYPES) if (roles[type] !== undefined) want[type] = v.contactId(roles[type], type);
+    const want: Partial<Record<ContactType, string[]>> = {};
+    for (const type of CONTACT_TYPES) {
+      const given = roles[type];
+      if (given === undefined) continue;
+      const ids = (Array.isArray(given) ? given : [given]).map((id, i) => v.contactId(id, Array.isArray(given) ? `${type}[${i}]` : type));
+      if (!ids.length) throw invalid(`${type} needs at least 1 contact id`);
+      const seen = new Set<string>();
+      for (const id of ids) {
+        if (seen.has(id.toLowerCase())) throw invalid(`${type} lists ${id} twice`);
+        seen.add(id.toLowerCase());
+      }
+      want[type] = ids;
+    }
     if (registrant === undefined && !Object.keys(want).length) throw invalid('give at least one of registrant, admin, tech, billing');
     return this.#r.exclusive(async () => {
       const info = await this.#info(n);
       const changed: string[] = [];
       const add: Array<{ type: ContactType; id: string }> = [];
       const rem: Array<{ type: ContactType; id: string }> = [];
-      const chgRegistrant = registrant !== undefined && registrant !== info.registrant ? registrant : undefined;
+      const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      const chgRegistrant = registrant !== undefined && (info.registrant === null || !same(registrant, info.registrant)) ? registrant : undefined;
       if (chgRegistrant) changed.push('registrant');
       for (const type of CONTACT_TYPES) {
-        const id = want[type];
-        if (id === undefined || id === info.contacts[type]) continue;
-        if (info.contacts[type]) rem.push({ type, id: info.contacts[type]! });
-        add.push({ type, id });
+        const ids = want[type];
+        if (ids === undefined) continue;
+        const current = info.contactList.filter((c) => c.type === type).map((c) => c.id);
+        const removing = current.filter((id) => !ids.some((w) => same(w, id)));
+        const adding = ids.filter((id) => !current.some((c) => same(c, id)));
+        if (!removing.length && !adding.length) continue;
+        rem.push(...removing.map((id) => ({ type, id })));
+        add.push(...adding.map((id) => ({ type, id })));
         changed.push(type);
       }
-      if (!changed.length) return { ...pickMeta(info), name: n, changed };
+      if (!changed.length) return { ...pickMeta(info), name: n, uname: v.toUnicode(n), changed };
       const res = await this.#r.send('domain:update', (id) =>
         build.domainUpdate({ name: n, add: { contacts: add }, rem: { contacts: rem }, chg: chgRegistrant ? { registrant: chgRegistrant } : undefined }, id),
       );
-      return { ...meta(res), name: n, changed };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), changed };
     });
   }
 
@@ -362,7 +430,7 @@ export class DomainCommands {
     const n = v.domainName(name);
     return this.#r.exclusive(async () => {
       const info = await this.#info(n);
-      return { ...pickMeta(info), name: n, authInfo: info.sponsored ? info.authInfo : null, sponsored: info.sponsored };
+      return { ...pickMeta(info), name: n, uname: v.toUnicode(n), authInfo: info.sponsored ? info.authInfo : null, sponsored: info.sponsored };
     });
   }
 
@@ -372,7 +440,7 @@ export class DomainCommands {
     const code = authInfo === undefined ? generateAuthCode() : v.authInfo(authInfo);
     return this.#r.exclusive(async () => {
       const res = await this.#r.send('domain:update', (id) => build.domainUpdate({ name: n, chg: { authInfo: code } }, id));
-      return { ...meta(res), name: n, authInfo: code };
+      return { ...meta(res), name: n, uname: v.toUnicode(n), authInfo: code };
     });
   }
 }

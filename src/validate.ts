@@ -2,7 +2,8 @@
  * Checks made before anything is sent. Each failure is a `validation` error that names the field,
  * so a mistake costs no registry session and no registry error code.
  */
-import { isIP } from 'node:net';
+import { BlockList, SocketAddress, isIP } from 'node:net';
+import { domainToASCII, domainToUnicode } from 'node:url';
 
 import { invalid } from './errors.js';
 import type { ContactData, DsData, FeeAgreement, FeeCommand, RestoreReport } from './types.js';
@@ -21,31 +22,78 @@ function str(v: unknown, field: string): string {
 
 function hostLike(value: unknown, field: string): string {
   const raw = str(value, field);
-  const h = raw.trim().toLowerCase().replace(/\.$/, '');
-  if (/[^\x00-\x7F]/.test(h)) throw invalid(`${field} "${raw.slice(0, 80)}" has non-ASCII characters: send the A-label (xn--…) form of an internationalized name`);
+  let h = raw.trim().replace(/\.$/, '');
+  const shown = raw.slice(0, 80);
+  if (/[^\x00-\x7F]/.test(h)) {
+    // An internationalised name: UTS #46 mapping and Punycode by the WHATWG URL rules (node:url).
+    const ascii = domainToASCII(h);
+    if (!ascii) throw invalid(`${field} "${shown}" is not a valid internationalised domain name`);
+    h = ascii;
+  }
+  h = h.toLowerCase();
   if (!h || h.length > 253) throw invalid(`${field} must be 1 to 253 characters`);
   const labels = h.split('.');
   for (const l of labels) {
-    if (!LABEL.test(l)) throw invalid(`${field} "${raw.slice(0, 80)}" is not a valid name (letters, digits and hyphens, 1–63 per label, no hyphen at either end)`);
-    if (l.length >= 4 && l[2] === '-' && l[3] === '-' && !l.startsWith('xn--')) {
-      throw invalid(`${field} "${raw.slice(0, 80)}" has "--" in positions 3 and 4, which only an "xn--" label may have`);
+    if (!LABEL.test(l)) throw invalid(`${field} "${shown}" is not a valid name (letters, digits and hyphens, 1–63 per label, no hyphen at either end)`);
+    if (l.startsWith('xn--')) {
+      const u = domainToUnicode(l);
+      if (!u || u === l) throw invalid(`${field} "${shown}" has "${l}", which is not a valid A-label (Punycode)`);
+      const cp = [...u];
+      // The LDH hyphen rules hold for U-labels too (RFC 5891 §4.2.3.1).
+      if (u.startsWith('-') || u.endsWith('-')) throw invalid(`${field} "${shown}" has a hyphen at the start or end of a label`);
+      // Registry guide, message #10071: "--" in positions 3 and 4 of a U-label (RFC 5890 §2.3.1).
+      if (cp[2] === '-' && cp[3] === '-') throw invalid(`${field} "${shown}" has "--" in positions 3 and 4 of a label, which the registry refuses (guide message #10071)`);
+    } else if (l.length >= 4 && l[2] === '-' && l[3] === '-') {
+      throw invalid(`${field} "${shown}" has "--" in positions 3 and 4, which only an "xn--" label may have`);
     }
   }
-  if (labels.length < 2) throw invalid(`${field} "${raw.slice(0, 80)}" needs at least two labels`);
-  if (/^[0-9]+$/.test(labels[labels.length - 1]!)) throw invalid(`${field} "${raw.slice(0, 80)}" ends in a numeric label`);
+  if (labels.length < 2) throw invalid(`${field} "${shown}" needs at least two labels`);
+  if (/^[0-9]+$/.test(labels[labels.length - 1]!)) throw invalid(`${field} "${shown}" ends in a numeric label`);
   return h;
 }
 
+/** True when a (validated, A-label) name holds an internationalised label. */
+export function isIdn(name: string): boolean {
+  return name.split('.').some((l) => l.startsWith('xn--'));
+}
+
+/** The Unicode form (U-labels, NFC) of a validated name; the name itself when it is plain ASCII. */
+export function toUnicode(name: string): string {
+  return isIdn(name) ? domainToUnicode(name) || name : name;
+}
+
+/** An IDN table identifier as the registry names it (idn-1.0 `<idn:table>`), e.g. `hi`. */
+export function idnTable(value: unknown, field = 'idnTable'): string {
+  const v = typeof value === 'string' ? value : '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)) throw invalid(`${field} must be the IDN table identifier the registry gave you, e.g. "hi" (letters, digits, ".", "_" or "-")`);
+  return v;
+}
+
+/** .भारत (Bharat, Devanagari), the IDN ccTLD of the .IN Registry; A-label form. */
+export const BHARAT_TLD = 'xn--h2brj9c';
+
 /**
- * A .IN domain name: `example.in` or `example.co.in` (any second-level zone the registry runs).
- * Lower-cased, trailing dot removed.
+ * A domain name of the .IN Registry, in ASCII or Unicode: `example.in` or `example.co.in` (any
+ * second-level zone of .in), or `उदाहरण.भारत`. Returned as its A-label form, lower-cased,
+ * trailing dot removed. Other TLDs are refused.
  */
 export function domainName(value: unknown, field = 'domain name'): string {
   const h = hostLike(value, field);
   const labels = h.split('.');
-  if (labels[labels.length - 1] !== 'in') throw invalid(`${field} "${h}" is not a .in name (the .IN Registry runs .in and its zones such as .co.in)`);
+  const tld = labels[labels.length - 1];
+  if (tld === BHARAT_TLD) {
+    if (labels.length !== 2) throw invalid(`${field} "${h}" has too many labels (a .भारत domain is name.भारत)`);
+    return h;
+  }
+  if (tld !== 'in') throw invalid(`${field} "${h}" is not a name of the .IN Registry (.in, its zones such as .co.in, and .भारत)`);
   if (labels.length > 3) throw invalid(`${field} "${h}" has too many labels (a .IN domain is example.in or example.co.in)`);
   return h;
+}
+
+/** True when a host name lies inside a TLD of this registry, so the registry needs its addresses (glue). */
+export function isInZone(host: string): boolean {
+  const tld = host.slice(host.lastIndexOf('.') + 1);
+  return tld === 'in' || tld === BHARAT_TLD;
 }
 
 /** A host (name server) name, in any TLD. */
@@ -135,15 +183,110 @@ export function dateTime(value: unknown, field: string): string {
   return new Date(t).toISOString();
 }
 
+/**
+ * The canonical text of an IP address, so that two spellings of one address compare equal:
+ * RFC 5952 for IPv6 (lower case, "::" for the longest run of zero groups, no leading zeros) and
+ * the dotted quad for IPv4. Null when the value is not an address. OT&E writes IPv6 back with
+ * every group (2001:db8:0:0:5:6:7:8 for 2001:db8::5:6:7:8), so a plain string comparison would see a change.
+ */
+export function canonicalIp(value: string): string | null {
+  const kind = isIP(value);
+  if (kind === 0 || value.includes('%')) return null;
+  return new SocketAddress({ address: value, family: kind === 4 ? 'ipv4' : 'ipv6' }).address;
+}
+
+/** An IP address, returned in canonical form (see `canonicalIp`). */
 export function ipAddress(value: unknown, field = 'address'): { ip: string; version: 'v4' | 'v6' } {
-  const v = str(value, field).trim().toLowerCase();
-  const kind = isIP(v);
-  if (kind === 0) throw invalid(`${field} "${v.slice(0, 50)}" is not an IP address`);
-  return { ip: v, version: kind === 4 ? 'v4' : 'v6' };
+  const v = str(value, field).trim();
+  if (v.includes('%') && isIP(v) === 6) throw invalid(`${field} "${v.slice(0, 50)}" has a zone index ("%…"), which a name server address cannot have`);
+  const ip = canonicalIp(v);
+  if (ip === null) throw invalid(`${field} "${v.slice(0, 50)}" is not an IP address`);
+  return { ip, version: isIP(ip) === 4 ? 'v4' : 'v6' };
 }
 
 export function ipAddresses(value: unknown, field = 'addrs'): string[] {
   return list(value, field, (v, f) => ipAddress(v, f).ip, { max: 13 });
+}
+
+/**
+ * Address ranges a name server cannot use (IANA special-purpose registries, RFC 6890 and later):
+ * [network, prefix length, what it is, documentation range?].
+ */
+export const SPECIAL_USE_V4: ReadonlyArray<readonly [string, number, string, boolean]> = [
+  ['0.0.0.0', 32, 'the unspecified', false],
+  ['0.0.0.0', 8, 'a "this network" (RFC 791)', false],
+  ['10.0.0.0', 8, 'a private (RFC 1918)', false],
+  ['100.64.0.0', 10, 'a shared, carrier-grade NAT (RFC 6598)', false],
+  ['127.0.0.0', 8, 'a loopback', false],
+  ['169.254.0.0', 16, 'a link-local', false],
+  ['172.16.0.0', 12, 'a private (RFC 1918)', false],
+  ['192.0.0.0', 24, 'an IETF protocol assignment (RFC 6890)', false],
+  ['192.0.2.0', 24, 'a documentation (TEST-NET-1, RFC 5737)', true],
+  ['192.88.99.0', 24, 'a retired 6to4 relay (RFC 7526)', false],
+  ['192.168.0.0', 16, 'a private (RFC 1918)', false],
+  ['198.18.0.0', 15, 'a benchmarking (RFC 2544)', false],
+  ['198.51.100.0', 24, 'a documentation (TEST-NET-2, RFC 5737)', true],
+  ['203.0.113.0', 24, 'a documentation (TEST-NET-3, RFC 5737)', true],
+  ['224.0.0.0', 4, 'a multicast', false],
+  ['240.0.0.0', 4, 'a reserved (RFC 1112)', false],
+];
+
+export const SPECIAL_USE_V6: ReadonlyArray<readonly [string, number, string, boolean]> = [
+  ['::', 128, 'the unspecified', false],
+  ['::1', 128, 'the loopback', false],
+  ['::ffff:0:0', 96, 'an IPv4-mapped', false],
+  ['fc00::', 7, 'a unique local (private, RFC 4193)', false],
+  ['fe80::', 10, 'a link-local', false],
+  ['fec0::', 10, 'a site-local (retired, RFC 3879)', false],
+  ['ff00::', 8, 'a multicast', false],
+  ['2001:db8::', 32, 'a documentation (RFC 3849)', true],
+  ['3fff::', 20, 'a documentation (RFC 9637)', true],
+  ['2001::', 32, 'a Teredo (RFC 4380)', false],
+  ['2001:2::', 48, 'a benchmarking (RFC 5180)', false],
+  ['2001:10::', 28, 'an ORCHID (RFC 4843)', false],
+  ['2001:20::', 28, 'an ORCHIDv2 (RFC 7343)', false],
+];
+
+type Rule = [list: BlockList, what: string, documentation: boolean];
+let rules: { v4: Rule[]; v6: Rule[]; global6: BlockList } | null = null;
+
+/** The tables above as BlockLists. Built on first use. */
+function specialUse(): NonNullable<typeof rules> {
+  if (rules) return rules;
+  const build = (type: 'ipv4' | 'ipv6', table: typeof SPECIAL_USE_V4): Rule[] =>
+    table.map(([net, bits, what, doc]) => {
+      const b = new BlockList();
+      b.addSubnet(net, bits, type);
+      return [b, what, doc];
+    });
+  const global6 = new BlockList();
+  global6.addSubnet('2000::', 3, 'ipv6');
+  rules = { v4: build('ipv4', SPECIAL_USE_V4), v6: build('ipv6', SPECIAL_USE_V6), global6 };
+  return rules;
+}
+
+/**
+ * A name server's address: a public unicast address, in canonical form. Private, loopback,
+ * link-local, multicast, documentation, benchmarking, reserved and unspecified addresses are
+ * refused here (the registry refuses them too: 2306 "address … forbidden by rule for
+ * 192.0.2.0/24", measured on OT&E). `{ documentation: true }` lets the documentation ranges
+ * (RFC 5737, RFC 3849, RFC 9637) through, for tests against a local fake registry only.
+ */
+export function publicAddress(value: unknown, field = 'address', opts: { documentation?: boolean } = {}): string {
+  const { ip, version } = ipAddress(value, field);
+  const r = specialUse();
+  const type = version === 'v4' ? 'ipv4' : 'ipv6';
+  for (const [list, what, doc] of version === 'v4' ? r.v4 : r.v6) {
+    if (doc && opts.documentation) continue;
+    if (list.check(ip, type)) throw invalid(`${field} ${ip} is ${what} address; a name server needs a public address`);
+  }
+  if (version === 'v6' && !r.global6.check(ip, 'ipv6')) throw invalid(`${field} ${ip} is not a global unicast address (2000::/3); a name server needs a public address`);
+  return ip;
+}
+
+/** Addresses (glue) to give a host: public unicast IPv4 or IPv6, at most 13. */
+export function hostAddresses(value: unknown, field = 'addrs', opts: { documentation?: boolean } = {}): string[] {
+  return list(value, field, (x, f) => publicAddress(x, f, opts), { max: 13 });
 }
 
 function text(value: unknown, field: string, max: number, opts: { ascii: boolean; required: boolean }): string | null {

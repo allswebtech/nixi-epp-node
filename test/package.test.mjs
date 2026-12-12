@@ -153,7 +153,7 @@ GET(process.env).then((out) => console.log(JSON.stringify(out)));
       });
       assert.equal(r.err, null, r.stderr);
       const out = JSON.parse(r.stdout.trim());
-      assert.deepEqual(out, { check: [{ name: 'bundled.in', available: true, reason: null }], code: 16 });
+      assert.deepEqual(out, { check: [{ name: 'bundled.in', uname: 'bundled.in', available: true, reason: null }], code: 16 });
     });
   }
 });

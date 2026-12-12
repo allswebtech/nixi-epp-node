@@ -13,4 +13,5 @@
   <import namespace="urn:ietf:params:xml:ns:secDNS-1.1" schemaLocation="secDNS-1.1.xsd"/>
   <import namespace="urn:ietf:params:xml:ns:rgp-1.0" schemaLocation="rgp-1.0.xsd"/>
   <import namespace="urn:ietf:params:xml:ns:fee-0.7" schemaLocation="fee-0.7.xsd"/>
+  <import namespace="urn:ietf:params:xml:ns:idn-1.0" schemaLocation="idn-1.0.xsd"/>
 </schema>

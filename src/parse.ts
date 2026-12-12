@@ -1,6 +1,7 @@
 /** Registry answers → plain objects. Lookups go by namespace URI, never by prefix. */
 import { NS } from './namespaces.js';
 import type { DsData, FeeCharged, FeeInfo, FeeItem, Greeting } from './types.js';
+import { toUnicode } from './validate.js';
 import { XmlError, child, children, deepText, descendants, parseXml, textOf, type XmlElement } from './xml.js';
 
 export class ProtocolError extends Error {
@@ -212,8 +213,10 @@ export function transferData(el: XmlElement | null) {
   const reDate = iso('reDate');
   const acDate = iso('acDate');
   const exDate = iso('exDate');
+  const name = (textOf(el, NS.domain, 'name') ?? '').toLowerCase();
   return {
-    name: (textOf(el, NS.domain, 'name') ?? '').toLowerCase(),
+    name,
+    uname: toUnicode(name),
     trStatus: textOf(el, NS.domain, 'trStatus'),
     reID: textOf(el, NS.domain, 'reID'),
     reDate,

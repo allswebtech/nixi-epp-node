@@ -27,20 +27,22 @@ export function generateAuthCode(length = 16): string {
 }
 
 /**
- * A random contact id: `PREFIX_` and upper-case letters and digits, at most 16 characters
+ * A random contact id: `prefix_` and lower-case letters and digits, at most 16 characters
  * (EPP's limit). Without a prefix: 12 random characters.
  */
 export function generateContactId(prefix = ''): string {
-  const p = prefix.toUpperCase();
-  if (!/^[A-Z0-9]{0,8}$/.test(p)) throw invalid('the contact id prefix must be at most 8 letters and digits');
+  const p = prefix.toLowerCase();
+  if (!/^[a-z0-9]{0,8}$/.test(p)) throw invalid('the contact id prefix must be at most 8 letters and digits');
+  // Lower case: the registry stores contact ids in lower case (a create of OK_V2XZ… came back as
+  // ok_v2xz… on OT&E, 12 Dec 2026), so the id generated is the id stored.
   if (!p) {
     let id = '';
-    for (let i = 0; i < 12; i++) id += pick(UPPER + DIGITS);
+    for (let i = 0; i < 12; i++) id += pick(LOWER + DIGITS);
     return id;
   }
   const room = Math.min(10, 16 - p.length - 1);
   let tail = '';
-  for (let i = 0; i < room; i++) tail += pick(UPPER + DIGITS);
+  for (let i = 0; i < room; i++) tail += pick(LOWER + DIGITS);
   return `${p}_${tail}`;
 }
 

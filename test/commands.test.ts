@@ -15,7 +15,7 @@ let client: NixiEppClient;
 before(async () => {
   pki = makePki();
   fake = await FakeRegistry.start({ pki });
-  client = clientFor(fake, pki, { contactIdPrefix: 'EX' }).client;
+  client = clientFor(fake, pki, { contactIdPrefix: 'EX', allowDocumentationAddresses: true }).client;
   await client.connect();
 });
 after(async () => {
@@ -37,11 +37,18 @@ const contact = {
   email: 'person@example.in',
 };
 const ds = { keyTag: 12345, alg: 13, digestType: 2, digest: 'AB'.repeat(32) };
+/**
+ * Glue: documentation addresses (RFC 5737, RFC 3849), which the shared client lets through with
+ * allowDocumentationAddresses (a test registry only). The fake refuses 192.0.2.0/24, as OT&E does.
+ */
+const GLUE4 = '203.0.113.10';
+const GLUE4B = '203.0.113.11';
+const GLUE6 = '2001:db8::10';
 
 describe('contacts', () => {
   it('check → create (generated id) → info → update → delete', async () => {
     const created = await client.contact.create(contact);
-    assert.match(created.id, /^EX_[A-Z0-9]{10}$/);
+    assert.match(created.id, /^ex_[a-z0-9]{10}$/);
     assert.equal(created.authInfo.length, 16);
     assert.match(created.date.crDate!, /^\d{4}-\d{2}-\d{2}$/);
     const check = await client.contact.check([created.id, 'EX_FREE1']);
@@ -73,7 +80,7 @@ describe('contacts', () => {
     await assert.rejects(client.contact.create({ ...contact, id: 'EX_FIXED1' }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2302);
     fake.next({ code: 2302 });
     const again = await client.contact.create(contact);
-    assert.match(again.id, /^EX_/);
+    assert.match(again.id, /^ex_/);
   });
 
   it('non-ASCII postal data is refused before sending, with the field named', async () => {
@@ -86,20 +93,89 @@ describe('contacts', () => {
 describe('hosts', () => {
   it('create (glue v4 + v6) → info → setAddresses → update → delete', async () => {
     fake.seedDomain('hosts-example.in');
-    const c = await client.host.create('ns1.hosts-example.in', ['203.0.113.10', '2001:db8::10']);
+    const c = await client.host.create('ns1.hosts-example.in', [GLUE4, GLUE6]);
     assert.equal(c.name, 'ns1.hosts-example.in');
     const info = await client.host.info('NS1.hosts-example.in');
-    assert.deepEqual(info.addrs, ['203.0.113.10', '2001:db8::10']);
-    const set = await client.host.setAddresses('ns1.hosts-example.in', ['203.0.113.11', '2001:db8::10']);
-    assert.deepEqual(set.added, ['203.0.113.11']);
-    assert.deepEqual(set.removed, ['203.0.113.10']);
-    const same = await client.host.setAddresses('ns1.hosts-example.in', ['203.0.113.11', '2001:db8::10']);
+    assert.deepEqual(info.addrs, [GLUE4, GLUE6]);
+    const set = await client.host.setAddresses('ns1.hosts-example.in', [GLUE4B, GLUE6]);
+    assert.deepEqual(set.added, [GLUE4B]);
+    assert.deepEqual(set.removed, [GLUE4]);
+    const same = await client.host.setAddresses('ns1.hosts-example.in', [GLUE4B, GLUE6]);
     assert.deepEqual([same.added, same.removed], [[], []]);
     await client.host.update('ns1.hosts-example.in', { add: { statuses: ['clientUpdateProhibited'] } });
     await client.host.update('ns1.hosts-example.in', { rem: { statuses: ['clientUpdateProhibited'] }, chg: { name: 'ns2.hosts-example.in' } });
     assert.equal((await client.host.check(['ns2.hosts-example.in'])).hosts[0]!.available, false);
     await client.host.delete('ns2.hosts-example.in');
     assert.equal((await client.host.check(['ns2.hosts-example.in'])).hosts[0]!.available, true);
+  });
+
+  it('a documentation or private address is refused before sending (OT&E answers 2306 for 192.0.2.0/24)', async () => {
+    fake.seedDomain('glue-example.in');
+    const strict = clientFor(fake, pki).client;
+    await strict.connect();
+    const before = fake.received.length;
+    await assert.rejects(strict.host.create('ns1.glue-example.in', ['192.0.2.53']), /192\.0\.2\.53 is a documentation \(TEST-NET-1, RFC 5737\) address/);
+    await assert.rejects(strict.host.create('ns1.glue-example.in', ['2001:db8::53']), /2001:db8::53 is a documentation \(RFC 3849\) address/);
+    await assert.rejects(strict.host.create('ns1.glue-example.in', ['10.0.0.53']), /private/);
+    await assert.rejects(strict.host.setAddresses('ns1.glue-example.in', ['127.0.0.1']), /loopback/);
+    await assert.rejects(strict.host.update('ns1.glue-example.in', { add: { addrs: ['fe80::1'] } }), /link-local/);
+    await assert.rejects(client.host.create('ns1.glue-example.in', ['10.0.0.53']), /private/, 'the test option lets documentation ranges through, nothing else');
+    assert.equal(fake.received.length, before);
+    await strict.close();
+  });
+
+  it('a documentation address already on a host can still be removed', async () => {
+    await client.host.create('ns2.glue-example.in', [GLUE4]);
+    // A host that already holds a documentation address (made before this rule): it can be removed.
+    fake.hosts.get('ns2.glue-example.in')!.addrs.push('192.0.2.1');
+    const r = await client.host.update('ns2.glue-example.in', { rem: { addrs: ['192.0.2.1'] } });
+    assert.equal(r.code, 1000);
+    assert.deepEqual((await client.host.info('ns2.glue-example.in')).addrs, [GLUE4]);
+  });
+
+  it('a host inside .in needs glue: refused locally on create, and before setNameservers creates it (OT&E: 2308 "requires glue")', async () => {
+    fake.seedDomain('nsglue-example.in');
+    const before = fake.received.length;
+    await assert.rejects(client.host.create('ns1.nsglue-example.in'), /inside a zone of the \.IN Registry, so the registry needs its addresses \(glue\)/);
+    await assert.rejects(client.host.setAddresses('ns1.nsglue-example.in', []), /needs its addresses/);
+    assert.equal(fake.received.length, before);
+    const from = fake.commands.length;
+    await assert.rejects(client.domain.setNameservers('nsglue-example.in', ['ns1.nsglue-example.in', 'ns1.glue-out.example.net']), (e: unknown) => isNixiEppError(e) && e.kind === 'validation' && /ns1\.nsglue-example\.in is inside/.test(e.message));
+    assert.deepEqual(fake.commands.slice(from), ['domain:info', 'host:check'], 'no host:create and no update sent');
+    await client.host.create('ns1.nsglue-example.in', [GLUE4]);
+    const r = await client.domain.setNameservers('nsglue-example.in', ['ns1.nsglue-example.in', 'ns1.glue-out.example.net']);
+    assert.deepEqual(r.hostsCreated, ['ns1.glue-out.example.net'], 'a host outside .in is created without addresses');
+    assert.deepEqual((await client.domain.info('nsglue-example.in')).nameservers, ['ns1.nsglue-example.in', 'ns1.glue-out.example.net']);
+  });
+
+  it('the fake answers as OT&E does when the library is bypassed', async () => {
+    fake.next({ code: 2308, reason: 'host ns9.nsglue-example.in requires glue' });
+    const err = await client.host.create('ns9.nsglue-example.in', [GLUE4]).catch((e: unknown) => e);
+    assert.ok(isNixiEppError(err) && err.eppCode === 2308);
+    assert.deepEqual(err.reasons, ['host ns9.nsglue-example.in requires glue'], 'the reason is read from <result><value><msg>');
+  });
+
+  it('addresses are compared and returned in canonical form (RFC 5952); OT&E writes IPv6 back expanded', async () => {
+    fake.seedDomain('canon-example.in');
+    await client.host.create('ns1.canon-example.in', ['2001:DB8:0000::5:6:7:8', GLUE4]);
+    const raw = (await (async () => {
+      const { client: c, events } = clientFor(fake, pki);
+      await c.withSession((s) => s.host.info('ns1.canon-example.in'));
+      return events.find((e) => e.command === 'host:info')!.response!;
+    })());
+    assert.match(raw, /2001:db8:0:0:5:6:7:8/, 'the fake answers as OT&E does');
+    const info = await client.host.info('ns1.canon-example.in');
+    assert.deepEqual(info.addrs, ['2001:db8::5:6:7:8', GLUE4]);
+    // The same addresses in another spelling: nothing to change, nothing sent but the info.
+    const from = fake.commands.length;
+    const same = await client.host.setAddresses('ns1.canon-example.in', ['2001:db8:0:0:5:6:7:8', GLUE4]);
+    assert.deepEqual([same.added, same.removed], [[], []]);
+    assert.deepEqual(fake.commands.slice(from), ['host:info']);
+    // A real change: the result lists canonical addresses.
+    const r = await client.host.setAddresses('ns1.canon-example.in', ['2001:db8:0:0:0:0:0:53']);
+    assert.deepEqual(r.added, ['2001:db8::53']);
+    assert.deepEqual(r.removed, ['2001:db8::5:6:7:8', GLUE4]);
+    assert.deepEqual((await client.host.info('ns1.canon-example.in')).addrs, ['2001:db8::53']);
   });
 
   it('ensure creates only the missing hosts', async () => {
@@ -130,13 +206,23 @@ describe('domains', () => {
   });
 
   it('check with a fee (fee-0.7): price per name and an exact total', async () => {
-    const r = await client.domain.check(['premium.in', 'normal.in'], { fee: { command: 'create', years: 2, currency: 'USD' } });
+    const r = await client.domain.check(['premium.in', 'normal.in'], { fee: { command: 'create', years: 2, currency: 'INR' } });
     assert.equal(r.domains[0]!.fee!.total, '2000.00');
     assert.equal(r.domains[0]!.fee!.class, 'premium');
     assert.equal(r.domains[0]!.fee!.fees[0]!.refundable, true);
     assert.equal(r.domains[0]!.fee!.fees[0]!.gracePeriod, 'P5D');
-    assert.equal(r.domains[1]!.fee!.total, '16.00');
+    assert.equal(r.domains[1]!.fee!.total, '1000');
     assert.equal(r.domains[1]!.fee!.years, 2);
+  });
+
+  it('fees as OT&E answers them: INR, class standard, whole rupees (500 a year; restore 1500)', async () => {
+    const got: Record<string, string> = {};
+    for (const command of ['create', 'renew', 'transfer', 'restore'] as const) {
+      const f = (await client.domain.check(['normal.in'], { fee: { command } })).domains[0]!.fee!;
+      assert.deepEqual([f.currency, f.class], ['INR', 'standard']);
+      got[command] = f.total;
+    }
+    assert.deepEqual(got, { create: '500', renew: '500', transfer: '500', restore: '1500' });
   });
 
   it('create with name servers, DS records and a generated auth code → info', async () => {
@@ -153,8 +239,9 @@ describe('domains', () => {
     assert.equal(r.authInfo.length, 16);
     assert.equal(Number(r.date.exDate!.slice(0, 4)) - Number(r.date.crDate!.slice(0, 4)), 2);
     const info = await client.domain.info('new-example.in');
-    assert.equal(info.registrant, 'EX_REG1');
-    assert.deepEqual(info.contacts, { admin: 'EX_ADM1', tech: 'EX_TEC1', billing: 'EX_ADM1' });
+    // The registry stores contact ids in lower case (OT&E, 12 Dec 2026).
+    assert.equal(info.registrant, 'ex_reg1');
+    assert.deepEqual(info.contacts, { admin: 'ex_adm1', tech: 'ex_tec1', billing: 'ex_adm1' });
     assert.deepEqual(info.nameservers, ['ns1.example.org', 'ns2.example.org']);
     assert.deepEqual(info.dsData, [ds]);
     assert.equal(info.sponsored, true);
@@ -164,8 +251,20 @@ describe('domains', () => {
 
   it('create of a premium name needs the agreed fee', async () => {
     await assert.rejects(client.domain.create({ name: 'premium.in', registrant: 'EX_REG1', contacts: {} }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2004 && /Fee extension/.test(e.message));
-    const r = await client.domain.create({ name: 'premium.in', registrant: 'EX_REG1', contacts: {}, fee: { amount: '2000.00', currency: 'USD' } });
+    const r = await client.domain.create({ name: 'premium.in', registrant: 'EX_REG1', contacts: {}, fee: { amount: '2000.00', currency: 'INR' } });
     assert.equal(r.fee!.total, '2000.00');
+  });
+
+  it('a new domain without name servers is ok + inactive in addPeriod; dates keep milliseconds', async () => {
+    const r = await client.domain.create({ name: 'no-ns-example.in', registrant: 'EX_REG1', contacts: {} });
+    assert.match(r.exDate!, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    const info = await client.domain.info('no-ns-example.in');
+    assert.deepEqual(info.statuses, ['ok', 'inactive']);
+    assert.deepEqual(info.rgpStatuses, ['addPeriod']);
+    // Delete inside addPeriod: 1000 and the domain is gone at once.
+    const del = await client.domain.delete('no-ns-example.in');
+    assert.deepEqual([del.code, del.pending], [1000, false]);
+    await assert.rejects(client.domain.info('no-ns-example.in'), (e: unknown) => isNixiEppError(e) && e.eppCode === 2303);
   });
 
   it('create reports 1001 as pending', async () => {
@@ -178,7 +277,17 @@ describe('domains', () => {
     const info = await client.domain.info('new-example.in');
     const r = await client.domain.renew('new-example.in', info.date.exDate!, 1);
     assert.equal(Number(r.date.exDate!.slice(0, 4)), Number(info.date.exDate!.slice(0, 4)) + 1);
-    await assert.rejects(client.domain.renew('new-example.in', info.date.exDate!, 1), (e: unknown) => isNixiEppError(e) && e.eppCode === 2306);
+    // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 "Parameter value range error".
+    await assert.rejects(
+      client.domain.renew('new-example.in', info.date.exDate!, 1),
+      (e: unknown) =>
+        isNixiEppError(e) &&
+        e.eppCode === 2004 &&
+        e.retryable === false &&
+        /curExpDate is not the current expiry day/.test(e.message) &&
+        /^cannot renew new-example\.in - incorrect expiry date: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6} vs \d{4}-\d{2}-\d{2} 00:00:00$/.test(e.reasons[0] ?? ''),
+    );
+    assert.ok((await client.domain.info('new-example.in')).rgpStatuses.includes('renewPeriod'));
     await assert.rejects(client.domain.renew('new-example.in', '2027-02-30', 1), /not a real calendar date/);
   });
 
@@ -190,8 +299,8 @@ describe('domains', () => {
     });
     const info = await client.domain.info('new-example.in');
     assert.deepEqual(info.nameservers, ['ns2.example.org', 'ns3.example.org']);
-    assert.equal(info.contacts.tech, 'EX_NEW1');
-    assert.equal(info.registrant, 'EX_NEW1');
+    assert.equal(info.contacts.tech, 'ex_new1');
+    assert.equal(info.registrant, 'ex_new1');
     assert.ok(info.statuses.includes('clientHold'));
     assert.deepEqual(info.dsData, []);
     assert.equal(info.authInfo, 'Changed-Auth1');
@@ -211,6 +320,13 @@ describe('domains', () => {
     await assert.rejects(client.domain.setNameservers('new-example.in', []), /at least 1/);
   });
 
+  it('adding a name server the domain already has is the registry\'s 2302 #31016 (OT&E)', async () => {
+    const err = await client.domain.update('new-example.in', { add: { nameservers: ['ns3.example.org'] } }).catch((e: unknown) => e);
+    assert.ok(isNixiEppError(err) && err.eppCode === 2302, String(err));
+    assert.deepEqual(err.reasons, ['#31016 - domain - host association already exists']);
+    assert.match(err.message, /#31016/);
+  });
+
   it('setLock turns the transfer lock on and off, reporting whether it changed', async () => {
     assert.deepEqual((({ locked, changed }) => ({ locked, changed }))(await client.domain.setLock('new-example.in', true)), { locked: true, changed: true });
     assert.equal((await client.domain.setLock('new-example.in', true)).changed, false);
@@ -222,8 +338,8 @@ describe('domains', () => {
     const r = await client.domain.setContacts('new-example.in', { registrant: 'EX_REG1', admin: 'EX_ADM1', tech: 'EX_TEC1' });
     assert.deepEqual(r.changed, ['registrant', 'tech']);
     const info = await client.domain.info('new-example.in');
-    assert.equal(info.contacts.tech, 'EX_TEC1');
-    assert.equal(info.registrant, 'EX_REG1');
+    assert.equal(info.contacts.tech, 'ex_tec1');
+    assert.equal(info.registrant, 'ex_reg1');
     assert.deepEqual((await client.domain.setContacts('new-example.in', { admin: 'EX_ADM1' })).changed, []);
   });
 
@@ -243,7 +359,10 @@ describe('domains', () => {
     assert.equal(info.authInfo, null);
     assert.equal((await client.domain.getAuthCode('theirs.in')).authInfo, null);
     const withCode = await client.domain.info('theirs.in', { authInfo: 'Their-Code1' });
-    assert.equal(withCode.registrant, 'EX_C1');
+    assert.equal(withCode.registrant, 'ex_c1');
+    // Measured on OT&E: with the right auth code the registry returns it to the non-sponsor too.
+    assert.equal(withCode.authInfo, 'Their-Code1');
+    await assert.rejects(client.domain.info('theirs.in', { authInfo: 'Wrong-Code1' }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2202);
   });
 
   it('transfer request → query → (losing side) approve; and reject / cancel', async () => {
@@ -266,8 +385,9 @@ describe('domains', () => {
   });
 
   it('delete → restore (RGP request) → restore report', async () => {
-    await client.domain.create({ name: 'restore-me.in', registrant: 'EX_REG1', contacts: {} });
-    await client.domain.delete('restore-me.in');
+    fake.seedDomain('restore-me.in', { rgp: ['renewPeriod'] });
+    const del = await client.domain.delete('restore-me.in');
+    assert.deepEqual([del.code, del.pending], [1001, true]);
     assert.deepEqual((await client.domain.info('restore-me.in')).rgpStatuses, ['redemptionPeriod']);
     const r = await client.domain.restore('restore-me.in');
     assert.deepEqual(r.rgpStatuses, ['pendingRestore']);
@@ -284,13 +404,72 @@ describe('domains', () => {
     assert.deepEqual((await client.domain.info('restore-me.in')).rgpStatuses, []);
   });
 
+  it('IDN on .भारत: the idn extension with table and U-label on create, U-label in results', async () => {
+    const from = fake.received.length;
+    const r = await client.domain.create({ name: 'परीक्षा.भारत', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} });
+    assert.equal(r.name, 'xn--11b5bs3a9aj6g.xn--h2brj9c');
+    assert.equal(r.uname, 'परीक्षा.भारत');
+    const sent = fake.received.slice(from).find((x) => x.includes('<domain:create'))!;
+    assert.match(sent, /<domain:name>xn--11b5bs3a9aj6g\.xn--h2brj9c<\/domain:name>/);
+    assert.match(sent, /<idn:data xmlns:idn="urn:ietf:params:xml:ns:idn-1\.0"><idn:table>hi<\/idn:table><idn:uname>परीक्षा\.भारत<\/idn:uname><\/idn:data>/);
+    const info = await client.domain.info('परीक्षा.भारत');
+    assert.equal(info.name, 'xn--11b5bs3a9aj6g.xn--h2brj9c');
+    assert.equal(info.uname, 'परीक्षा.भारत');
+    assert.equal(info.idnTable, 'hi');
+    const check = await client.domain.check(['परीक्षा.भारत', 'example-free.in']);
+    assert.deepEqual(
+      check.domains.map((d) => [d.name, d.uname, d.available]),
+      [
+        ['xn--11b5bs3a9aj6g.xn--h2brj9c', 'परीक्षा.भारत', false],
+        ['example-free.in', 'example-free.in', true],
+      ],
+    );
+    assert.equal((await client.domain.renew('परीक्षा.भारत', info.date.exDate!, 1)).uname, 'परीक्षा.भारत');
+  });
+
+  it('IDN: uname comes from the A-label, never from the U-label the registry echoes (OT&E garbles it)', async () => {
+    fake.seedDomain('xn--i1b6e8byah.in', { idn: { table: 'hi', uname: 'à¤¹à¤¿à¤‚à¤¦à¥€.in' } });
+    const info = await client.domain.info('xn--i1b6e8byah.in');
+    assert.equal(info.uname, 'हिंदी.in');
+  });
+
+  it('IDN on .in with table "hi" is the registry\'s 2004 "idn table hin_deva invalid for this tld" (OT&E), with a hint', async () => {
+    const err = await client.domain.create({ name: 'हिंदी-परीक्षा.in', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} }).catch((e: unknown) => e);
+    assert.ok(isNixiEppError(err) && err.eppCode === 2004, String(err));
+    assert.deepEqual(err.reasons, ['idn table hin_deva invalid for this tld']);
+    assert.match(err.message, /does not take this IDN table for this TLD.*#does-it-support-internationalised-idn-domain-names$/);
+  });
+
+  it('IDN: Devanagari digits in a .भारत label are refused for table hin_deva (OT&E)', async () => {
+    const err = await client.domain.create({ name: 'परीक्षा१२.भारत', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} }).catch((e: unknown) => e);
+    assert.ok(isNixiEppError(err) && /invalid idn .* for table hin_deva/.test(err.reasons.join(' ')), String(err));
+  });
+
+  it('IDN without idnTable is sent without the extension (not refused locally); .in answers 2004 "idn_table required for idn" (OT&E)', async () => {
+    const from = fake.received.length;
+    const err = await client.domain.create({ name: 'বাংলা.in', registrant: 'EX_REG1', contacts: {} }).catch((e: unknown) => e);
+    const sent = fake.received.slice(from).find((x) => x.includes('<domain:create'))!;
+    assert.match(sent, /<domain:name>xn--/);
+    assert.doesNotMatch(sent, /idn:data/);
+    assert.ok(isNixiEppError(err) && err.eppCode === 2004, String(err));
+    assert.deepEqual(err.reasons, ['idn_table required for idn']);
+    assert.match(err.message, /needs the idn extension for this name: pass idnTable\. .*#does-it-support-internationalised-idn-domain-names$/);
+    const before = fake.received.length;
+    await assert.rejects(client.domain.create({ name: 'ascii-only.in', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} }), /only for an internationalised name/);
+    assert.equal(fake.received.length, before);
+  });
+
+  it('IDN: a table the registry does not know is its 2308 (guide #31121)', async () => {
+    await assert.rejects(client.domain.create({ name: 'বাংলা.भारत', idnTable: 'xx', registrant: 'EX_REG1', contacts: {} }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2308 && /nonexistent IDN table/.test(e.message));
+  });
+
   it('a reserved name is refused with the policy', async () => {
     await assert.rejects(client.domain.create({ name: 'reserved.in', registrant: 'EX_REG1', contacts: {} }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2308 && /Reserved/.test(e.message));
   });
 
   it('validation runs before anything is sent', async () => {
     const before = fake.received.length;
-    await assert.rejects(client.domain.create({ name: 'example.com', registrant: 'EX_REG1', contacts: {} }), /not a \.in name/);
+    await assert.rejects(client.domain.create({ name: 'example.com', registrant: 'EX_REG1', contacts: {} }), /not a name of the \.IN Registry/);
     await assert.rejects(client.domain.create({ name: 'ok.in', years: 11, registrant: 'EX_REG1', contacts: {} }), /1 to 10/);
     await assert.rejects(client.domain.create({ name: 'ok.in', registrant: 'EX_REG1', contacts: {}, authInfo: 'abc' }), /6 to 64/);
     await assert.rejects(client.domain.transferRequest('ok.in', { authInfo: '' }), /authInfo/);
@@ -316,13 +495,17 @@ describe('poll', () => {
     assert.deepEqual([empty.code, empty.count, empty.id, empty.text], [1300, 0, null, null]);
   });
 
-  it('a transfer message carries the transfer data', async () => {
-    fake.seedDomain('polled.in', { clID: OTHER_REGISTRAR, authInfo: 'Poll-Code1' });
-    await client.domain.transferRequest('polled.in', { authInfo: 'Poll-Code1' });
+  it('a transfer message carries the transfer data of the moment it was queued (as OT&E does)', async () => {
+    while ((await client.poll.request()).count) await client.poll.ack((await client.poll.request()).id!);
+    // As the losing registrar: a pending request from another registrar, which we reject.
+    fake.seedDomain('polled.in', { transfer: { status: 'pending', reID: OTHER_REGISTRAR, reDate: new Date(), acID: CLIENT_ID, acDate: new Date() } });
+    await client.domain.transferReject('polled.in');
     const m = await client.poll.request();
+    assert.equal(m.text, 'Transfer of domain: polled.in has been REJECTED');
     assert.equal(m.transfer!.name, 'polled.in');
-    assert.equal(m.transfer!.trStatus, 'pending');
+    assert.equal(m.transfer!.trStatus, 'clientRejected');
     await client.poll.ack(m.id!);
+    assert.equal(fake.queues.get(OTHER_REGISTRAR)?.at(-1)?.msg, 'Transfer of domain: polled.in has been REJECTED', 'the gaining registrar is told too');
   });
 });
 

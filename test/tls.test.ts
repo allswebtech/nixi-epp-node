@@ -66,7 +66,7 @@ describe('TLS', () => {
     assert.match(greeting.serverDate, /^\d{4}-\d{2}-\d{2}T/);
     assert.ok(client.connected);
     // Only the extensions this library uses, and only those offered.
-    assert.deepEqual([...client.extensions].sort(), ['urn:ietf:params:xml:ns:fee-0.7', 'urn:ietf:params:xml:ns:rgp-1.0', 'urn:ietf:params:xml:ns:secDNS-1.1']);
+    assert.deepEqual([...client.extensions].sort(), ['urn:ietf:params:xml:ns:fee-0.7', 'urn:ietf:params:xml:ns:idn-1.0', 'urn:ietf:params:xml:ns:rgp-1.0', 'urn:ietf:params:xml:ns:secDNS-1.1']);
     const connect = events.find((e) => e.type === 'connect');
     assert.match(connect!.message!, /TLSv1\.[23]/);
     await client.close();

@@ -8,8 +8,9 @@ Key facts:
 
 - Hosts: production `epp.nixiregistry.in:700`, OT&E (test) `epp.ote.nixiregistry.in:700`; pick with `environment: 'production' | 'ote'`. The registry's server root CAs are bundled; certificate verification cannot be switched off.
 - Login needs: client ID, an EPP password of 6 to 16 characters (the registry does not offer loginSec, RFC 8807), a client certificate issued in the registry console (EPP Certificates > New, RSA 4096 CSR) with its key, and a whitelisted IP address.
-- Extensions used when the greeting offers them: secDNS-1.1 (DNSSEC), rgp-1.0 (restore), fee-0.7 (prices). The registry ends a session after 30 s idle and allows 10 sessions per registrar.
-- Every error is `NixiEppError` with `kind` (config, client_cert, server_cert, connect, timeout, transport, protocol, auth, command, validation) and `retryable`; `eppCode` for registry answers.
+- Extensions used when the greeting offers them: secDNS-1.1 (DNSSEC), rgp-1.0 (restore), fee-0.7 (prices), idn-1.0 (internationalised names under .in and .भारत: Unicode or A-label in, `name` and `uname` out, `uname` always from the A-label; `idnTable` on create sends the extension. Measured on OT&E: .भारत with table `hi` is 1000 (Devanagari letters only); .in is 2004 with table `hi`; both TLDs are 2004 "idn_table required for idn" without a table). The registry ends a session after 30 s idle (30.1 s measured) and allows 10 sessions per registrar. Host glue must be public addresses, and an in-zone host needs glue; addresses come back in canonical form (RFC 5952); contact ids are stored in lower case; OT&E fees are INR.
+- Every error is `NixiEppError` with `kind` (config, client_cert, server_cert, connect, timeout, transport, protocol, auth, command, validation) and `retryable`; `eppCode` for registry answers. A retryable failure may still have been carried out: a create retried after a timeout can answer 2302, and `domain.isOurs()` says whether the first one landed.
+- One client is one session; `withSession()` batches at the same time share it and the last one closes it. Certificate and key: PEM text, base64-encoded PEM or a file path.
 
 Key API:
 
@@ -30,7 +31,9 @@ await client.withSession(async (c) => {
 });
 ```
 
-Other methods: `connect`, `close`, `hello`, `health`; `domain.update`, `delete`, `transferQuery`, `transferApprove`, `transferReject`, `transferCancel`, `restore`, `restoreReport`, `setContacts`, `getAuthCode`, `resetAuthCode`; `contact.check`, `info`, `update`, `delete`; `host.check`, `info`, `create`, `update`, `delete`, `setAddresses`; `poll.ack`; `checkCredentials(options)` for an offline certificate report; `generateAuthCode()`, `generateContactId(prefix)`.
+Other methods: `connect`, `close`, `hello`, `health`, `changePassword(newPassword)` (login with `<newPW>`); `domain.update`, `delete`, `transferQuery`, `transferApprove`, `transferReject`, `transferCancel`, `restore`, `restoreReport`, `setContacts` (exact contacts per role), `getAuthCode`, `resetAuthCode`, `isOurs(name, { registrant, createdAfter })` (after a create timed out and its retry got 2302); `contact.check`, `info`, `update`, `delete`; `host.check`, `info`, `create`, `update`, `delete`, `setAddresses`; `poll.ack`; `checkCredentials(options)` for an offline certificate report; `generateAuthCode()`, `generateContactId(prefix)`.
+
+Live check on your own OT&E accounts: `npm run test:ote` (or `node test/ote/run.mjs` next to a built `dist/`), configured with `NIXI_OTE_*` variables; it refuses production and writes `report.json` and a masked transcript.
 
 ## Docs
 

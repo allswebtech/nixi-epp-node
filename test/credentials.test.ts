@@ -131,6 +131,17 @@ describe('checkCredentials (offline, before any connection)', () => {
     assert.match(checkCredentials({ ...base(), caFile: expired.cert }).problems.join(), /caFile holds no certificate valid today/);
   });
 
+  it('the bundled OT&E root is the issuer the OT&E server presents (measured 12 Dec 2026)', async () => {
+    const { X509Certificate } = await import('node:crypto');
+    const { OTE_CA, PRODUCTION_CA } = await import('../src/ca.js');
+    const { HOSTS } = await import('../src/namespaces.js');
+    assert.equal(HOSTS.ote, 'epp.ote.nixiregistry.in');
+    const ote = new X509Certificate(OTE_CA);
+    assert.match(ote.subject, /CN=TRS OT&E Server Root CA 2026/);
+    assert.equal(ote.ca, true);
+    assert.match(new X509Certificate(PRODUCTION_CA).subject, /CN=TRS Production Server Root CA 2026/);
+  });
+
   it('a host override without caFile is a problem', () => {
     assert.match(checkCredentials({ ...base(), host: 'localhost' }).problems.join(), /caFile is required/);
   });

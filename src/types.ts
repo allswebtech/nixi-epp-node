@@ -17,13 +17,13 @@ export interface NixiEppOptions {
   clientId: string;
   /** EPP password, 6 to 16 characters. */
   password: string;
-  /** Client certificate: PEM text or a file path. Leaf, leaf + chain, or full chain. */
+  /** Client certificate: PEM text, base64-encoded PEM, or a file path. Leaf, leaf + chain, or full chain. */
   certificate: string;
-  /** Private key of the certificate: PEM text or a file path. */
+  /** Private key of the certificate: PEM text, base64-encoded PEM, or a file path. Never quoted in a message. */
   privateKey: string;
   /** Pass phrase of an encrypted private key. */
   passphrase?: string;
-  /** Server CA (PEM text or file path) instead of the bundled one. Required with `host`. */
+  /** Server CA (PEM text, base64-encoded PEM, or a file path) instead of the bundled one. Required with `host`. */
   caFile?: string;
   /** Host override (tests, a proxy). It never uses the bundled CA: set `caFile` too. */
   host?: string;
@@ -32,6 +32,11 @@ export interface NixiEppOptions {
   timeouts?: Timeouts;
   /** Receives masked XML and timings. Never receives a password, auth code or key. */
   logger?: (event: LogEvent) => void;
+  /**
+   * Let documentation addresses (RFC 5737, RFC 3849, RFC 9637) through as host glue. For tests
+   * against a local fake registry only: it needs `host`, and the .IN Registry refuses them.
+   */
+  allowDocumentationAddresses?: boolean;
   /** Start of every clTRID (letters and digits, at most 16). Default `NIXI`. */
   clTRIDPrefix?: string;
   /** Start of generated contact ids, e.g. the prefix the registry assigned you (letters and digits, at most 8). */
@@ -167,7 +172,10 @@ export interface FeeCharged {
 }
 
 export interface DomainCheckItem {
+  /** A-label form (what the registry stores). */
   name: string;
+  /** Unicode form (U-labels); equal to `name` for an ASCII name. */
+  uname: string;
   available: boolean;
   /** The registry's reason when not available. */
   reason: string | null;
@@ -189,12 +197,18 @@ export interface DomainDates {
 
 export interface DomainInfo extends ResultMeta {
   name: string;
+  uname: string;
+  /** IDN table of an internationalised name (idn-1.0), when the registry returns it. */
+  idnTable: string | null;
   roid: string | null;
   statuses: string[];
   /** RGP states such as `redemptionPeriod`, `autoRenewPeriod`. */
   rgpStatuses: string[];
   registrant: string | null;
+  /** The first contact of each role. A role can hold more than one: `contactList` has them all. */
   contacts: DomainContacts;
+  /** Every contact of every role, in the registry's order. */
+  contactList: Array<{ type: ContactType; id: string }>;
   /** Name servers (host objects), lower case. */
   nameservers: string[];
   /** Subordinate hosts of this domain. */
@@ -230,10 +244,17 @@ export interface DomainCreateInput {
   dsData?: DsData[];
   /** For a premium or otherwise non-standard price. */
   fee?: FeeAgreement;
+  /**
+   * IDN table identifier (idn-1.0 `<idn:table>`) for the name's script or language. When given,
+   * the idn extension (table and U-label) is sent; refused for an ASCII name. Optional: OT&E
+   * refused table "hi" for .in (2004 "idn table hin_deva invalid for this tld", 12 Dec 2026).
+   */
+  idnTable?: string;
 }
 
 export interface DomainCreateResult extends ResultMeta {
   name: string;
+  uname: string;
   crDate: string | null;
   exDate: string | null;
   date: { crDate: string | null; exDate: string | null };
@@ -246,6 +267,7 @@ export interface DomainCreateResult extends ResultMeta {
 
 export interface DomainRenewResult extends ResultMeta {
   name: string;
+  uname: string;
   exDate: string | null;
   date: { exDate: string | null };
   pending: boolean;
@@ -274,11 +296,13 @@ export interface DomainUpdate {
 
 export interface DomainActionResult extends ResultMeta {
   name: string;
+  uname: string;
   pending: boolean;
 }
 
 export interface TransferResult extends ResultMeta {
   name: string;
+  uname: string;
   /** pending, clientApproved, clientCancelled, clientRejected, serverApproved, serverCancelled */
   trStatus: string | null;
   reID: string | null;
@@ -293,6 +317,7 @@ export interface TransferResult extends ResultMeta {
 
 export interface RestoreResult extends ResultMeta {
   name: string;
+  uname: string;
   rgpStatuses: string[];
   pending: boolean;
   fee: FeeCharged | null;
@@ -314,6 +339,7 @@ export interface RestoreReport {
 
 export interface SetNameserversResult extends ResultMeta {
   name: string;
+  uname: string;
   added: string[];
   removed: string[];
   hostsCreated: string[];
@@ -321,30 +347,43 @@ export interface SetNameserversResult extends ResultMeta {
 
 export interface SetLockResult extends ResultMeta {
   name: string;
+  uname: string;
   locked: boolean;
   changed: boolean;
 }
 
+/** Each role given gets exactly these contacts (one id, or a list); roles left out stay as they are. */
 export interface SetContactsInput {
   registrant?: string;
-  admin?: string;
-  tech?: string;
-  billing?: string;
+  admin?: string | string[];
+  tech?: string | string[];
+  billing?: string | string[];
+}
+
+/** What `domain.isOurs()` also compares, beyond "this registrar sponsors it". */
+export interface IsOursMatch {
+  /** The registrant contact id the create used. */
+  registrant?: string;
+  /** The domain was created at or after this moment (allow a few minutes for clock differences). */
+  createdAfter?: Date | string;
 }
 
 export interface SetContactsResult extends ResultMeta {
   name: string;
+  uname: string;
   /** Roles that changed: registrant, admin, tech, billing. */
   changed: string[];
 }
 
 export interface AuthCodeResetResult extends ResultMeta {
   name: string;
+  uname: string;
   authInfo: string;
 }
 
 export interface AuthCodeResult extends ResultMeta {
   name: string;
+  uname: string;
   authInfo: string | null;
   sponsored: boolean;
 }
@@ -436,6 +475,7 @@ export interface HostInfo extends ResultMeta {
   name: string;
   roid: string | null;
   statuses: string[];
+  /** Addresses in canonical form: RFC 5952 for IPv6 (the registry writes them expanded), dotted quad for IPv4. */
   addrs: string[];
   clID: string | null;
   crID: string | null;
@@ -465,6 +505,7 @@ export interface HostEnsureResult extends ResultMeta {
 
 export interface SetAddressesResult extends ResultMeta {
   name: string;
+  /** Canonical form, like `HostInfo.addrs`. */
   added: string[];
   removed: string[];
 }

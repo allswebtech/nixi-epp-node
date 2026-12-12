@@ -21,7 +21,7 @@ npm run build
 npm test
 ```
 
-`npm test` compiles `src/` and `test/` with TypeScript into `.build/` and runs every test with the built-in `node:test` runner. Run only some files with a prefix: `node scripts/test.mjs session commands`. Set `NIXI_REQUIRE_XMLLINT=1` to make a missing xmllint fail instead of skipping the schema check (CI does).
+`npm test` compiles `src/` and `test/` with TypeScript into `.build/` and runs every test with the built-in `node:test` runner. Run only some files with a prefix: `node scripts/test.mjs session commands`. Set `NIXI_REQUIRE_XMLLINT=1` to make a missing xmllint fail instead of skipping the schema check (CI does). `test/ote.test.ts` runs the [OT&E live suite](README.md#ote-live-suite) against the fake registry with two accounts (it needs `npm run build` first); a change to a command that the suite uses should keep that test green. The suite itself talks to the real OT&E only when you run it yourself.
 
 ## How the code is laid out
 
