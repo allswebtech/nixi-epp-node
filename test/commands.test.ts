@@ -1,0 +1,344 @@
+/** Every command and helper against the fake registry; then every frame sent is checked against the IETF XSDs. */
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+
+import { NixiEppClient } from '../src/client.js';
+import { isNixiEppError } from '../src/errors.js';
+import { makePki, type Pki } from './helpers/certs.js';
+import { clientFor, hasXmllint, xsdFailures } from './helpers/common.js';
+import { CLIENT_ID, FakeRegistry, OTHER_REGISTRAR } from './helpers/fake-registry.js';
+
+let pki: Pki;
+let fake: FakeRegistry;
+let client: NixiEppClient;
+
+before(async () => {
+  pki = makePki();
+  fake = await FakeRegistry.start({ pki });
+  client = clientFor(fake, pki, { contactIdPrefix: 'EX' }).client;
+  await client.connect();
+});
+after(async () => {
+  await client.close();
+  await fake.close();
+  pki.cleanup();
+});
+
+const contact = {
+  name: 'Example Person',
+  org: 'Example Org',
+  street: ['1 Example Road', 'Floor 2'],
+  city: 'Example City',
+  sp: 'Example State',
+  pc: '110001',
+  cc: 'IN',
+  voice: '+91.9876543210',
+  fax: '+91.9876543211',
+  email: 'person@example.in',
+};
+const ds = { keyTag: 12345, alg: 13, digestType: 2, digest: 'AB'.repeat(32) };
+
+describe('contacts', () => {
+  it('check → create (generated id) → info → update → delete', async () => {
+    const created = await client.contact.create(contact);
+    assert.match(created.id, /^EX_[A-Z0-9]{10}$/);
+    assert.equal(created.authInfo.length, 16);
+    assert.match(created.date.crDate!, /^\d{4}-\d{2}-\d{2}$/);
+    const check = await client.contact.check([created.id, 'EX_FREE1']);
+    assert.deepEqual(
+      check.contacts.map((c) => [c.id, c.available]),
+      [
+        [created.id, false],
+        ['EX_FREE1', true],
+      ],
+    );
+    const info = await client.contact.info(created.id);
+    assert.equal(info.name, 'Example Person');
+    assert.deepEqual(info.street, ['1 Example Road', 'Floor 2']);
+    assert.equal(info.cc, 'IN');
+    assert.equal(info.authInfo, created.authInfo);
+    await client.contact.update(created.id, { chg: { email: 'new@example.in', fax: '' }, add: { statuses: ['clientDeleteProhibited'] } });
+    const after = await client.contact.info(created.id);
+    assert.equal(after.email, 'new@example.in');
+    assert.equal(after.fax, null);
+    assert.ok(after.statuses.includes('clientDeleteProhibited'));
+    await client.contact.update(created.id, { chg: { street: ['2 Other Road'], city: 'Other City', cc: 'IN', name: 'Renamed Person' }, rem: { statuses: ['clientDeleteProhibited'] } });
+    assert.equal((await client.contact.info(created.id)).city, 'Other City');
+    await client.contact.delete(created.id);
+    await assert.rejects(client.contact.info(created.id), (e: unknown) => isNixiEppError(e) && e.eppCode === 2303);
+  });
+
+  it('a fixed id that exists is 2302; a generated id that collides is drawn again', async () => {
+    await client.contact.create({ ...contact, id: 'EX_FIXED1' });
+    await assert.rejects(client.contact.create({ ...contact, id: 'EX_FIXED1' }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2302);
+    fake.next({ code: 2302 });
+    const again = await client.contact.create(contact);
+    assert.match(again.id, /^EX_/);
+  });
+
+  it('non-ASCII postal data is refused before sending, with the field named', async () => {
+    const before = fake.received.length;
+    await assert.rejects(client.contact.create({ ...contact, city: 'Pune é' }), /contact city must be plain ASCII/);
+    assert.equal(fake.received.length, before);
+  });
+});
+
+describe('hosts', () => {
+  it('create (glue v4 + v6) → info → setAddresses → update → delete', async () => {
+    fake.seedDomain('hosts-example.in');
+    const c = await client.host.create('ns1.hosts-example.in', ['203.0.113.10', '2001:db8::10']);
+    assert.equal(c.name, 'ns1.hosts-example.in');
+    const info = await client.host.info('NS1.hosts-example.in');
+    assert.deepEqual(info.addrs, ['203.0.113.10', '2001:db8::10']);
+    const set = await client.host.setAddresses('ns1.hosts-example.in', ['203.0.113.11', '2001:db8::10']);
+    assert.deepEqual(set.added, ['203.0.113.11']);
+    assert.deepEqual(set.removed, ['203.0.113.10']);
+    const same = await client.host.setAddresses('ns1.hosts-example.in', ['203.0.113.11', '2001:db8::10']);
+    assert.deepEqual([same.added, same.removed], [[], []]);
+    await client.host.update('ns1.hosts-example.in', { add: { statuses: ['clientUpdateProhibited'] } });
+    await client.host.update('ns1.hosts-example.in', { rem: { statuses: ['clientUpdateProhibited'] }, chg: { name: 'ns2.hosts-example.in' } });
+    assert.equal((await client.host.check(['ns2.hosts-example.in'])).hosts[0]!.available, false);
+    await client.host.delete('ns2.hosts-example.in');
+    assert.equal((await client.host.check(['ns2.hosts-example.in'])).hosts[0]!.available, true);
+  });
+
+  it('ensure creates only the missing hosts', async () => {
+    await client.host.create('ns1.example.net');
+    const r = await client.host.ensure(['ns1.example.net', 'ns2.example.net']);
+    assert.deepEqual(r.created, ['ns2.example.net']);
+    assert.deepEqual(r.existing, ['ns1.example.net']);
+  });
+});
+
+describe('domains', () => {
+  before(async () => {
+    for (const id of ['EX_REG1', 'EX_ADM1', 'EX_TEC1', 'EX_NEW1']) await client.contact.create({ ...contact, id });
+    await client.host.ensure(['ns1.example.org', 'ns2.example.org', 'ns3.example.org']);
+  });
+
+  it('check: availability in the order asked, batches of 5, unanswered names left out', async () => {
+    fake.seedDomain('taken.in');
+    const names = ['free1.in', 'taken.in', 'reserved.in', 'free2.co.in', 'free3.in', 'free4.in', 'free5.in'];
+    const from = fake.commands.length;
+    const r = await client.domain.check(names);
+    assert.deepEqual(
+      r.domains.map((d) => [d.name, d.available]),
+      names.map((n) => [n, !['taken.in', 'reserved.in'].includes(n)]),
+    );
+    assert.equal(r.domains[1]!.reason, 'In use');
+    assert.deepEqual(fake.commands.slice(from), ['domain:check', 'domain:check']);
+  });
+
+  it('check with a fee (fee-0.7): price per name and an exact total', async () => {
+    const r = await client.domain.check(['premium.in', 'normal.in'], { fee: { command: 'create', years: 2, currency: 'USD' } });
+    assert.equal(r.domains[0]!.fee!.total, '2000.00');
+    assert.equal(r.domains[0]!.fee!.class, 'premium');
+    assert.equal(r.domains[0]!.fee!.fees[0]!.refundable, true);
+    assert.equal(r.domains[0]!.fee!.fees[0]!.gracePeriod, 'P5D');
+    assert.equal(r.domains[1]!.fee!.total, '16.00');
+    assert.equal(r.domains[1]!.fee!.years, 2);
+  });
+
+  it('create with name servers, DS records and a generated auth code → info', async () => {
+    const r = await client.domain.create({
+      name: 'New-Example.IN',
+      years: 2,
+      registrant: 'EX_REG1',
+      contacts: { admin: 'EX_ADM1', tech: 'EX_TEC1', billing: 'EX_ADM1' },
+      nameservers: ['ns1.example.org', 'ns2.example.org'],
+      dsData: [ds],
+    });
+    assert.equal(r.name, 'new-example.in');
+    assert.equal(r.pending, false);
+    assert.equal(r.authInfo.length, 16);
+    assert.equal(Number(r.date.exDate!.slice(0, 4)) - Number(r.date.crDate!.slice(0, 4)), 2);
+    const info = await client.domain.info('new-example.in');
+    assert.equal(info.registrant, 'EX_REG1');
+    assert.deepEqual(info.contacts, { admin: 'EX_ADM1', tech: 'EX_TEC1', billing: 'EX_ADM1' });
+    assert.deepEqual(info.nameservers, ['ns1.example.org', 'ns2.example.org']);
+    assert.deepEqual(info.dsData, [ds]);
+    assert.equal(info.sponsored, true);
+    assert.equal(info.authInfo, r.authInfo);
+    assert.equal(info.date.exDate, r.date.exDate);
+  });
+
+  it('create of a premium name needs the agreed fee', async () => {
+    await assert.rejects(client.domain.create({ name: 'premium.in', registrant: 'EX_REG1', contacts: {} }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2004 && /Fee extension/.test(e.message));
+    const r = await client.domain.create({ name: 'premium.in', registrant: 'EX_REG1', contacts: {}, fee: { amount: '2000.00', currency: 'USD' } });
+    assert.equal(r.fee!.total, '2000.00');
+  });
+
+  it('create reports 1001 as pending', async () => {
+    const r = await client.domain.create({ name: 'pending-example.in', registrant: 'EX_REG1', contacts: {} });
+    assert.equal(r.pending, true);
+    assert.equal(r.code, 1001);
+  });
+
+  it('renew with curExpDate; a stale date is refused, so a repeat never renews twice', async () => {
+    const info = await client.domain.info('new-example.in');
+    const r = await client.domain.renew('new-example.in', info.date.exDate!, 1);
+    assert.equal(Number(r.date.exDate!.slice(0, 4)), Number(info.date.exDate!.slice(0, 4)) + 1);
+    await assert.rejects(client.domain.renew('new-example.in', info.date.exDate!, 1), (e: unknown) => isNixiEppError(e) && e.eppCode === 2306);
+    await assert.rejects(client.domain.renew('new-example.in', '2027-02-30', 1), /not a real calendar date/);
+  });
+
+  it('update: add/rem name servers, contacts, statuses, DS; chg registrant and auth code', async () => {
+    await client.domain.update('new-example.in', {
+      add: { nameservers: ['ns3.example.org'], contacts: [{ type: 'tech', id: 'EX_NEW1' }], statuses: ['clientHold'] },
+      rem: { nameservers: ['ns1.example.org'], contacts: [{ type: 'tech', id: 'EX_TEC1' }], dsData: 'all' },
+      chg: { registrant: 'EX_NEW1', authInfo: 'Changed-Auth1' },
+    });
+    const info = await client.domain.info('new-example.in');
+    assert.deepEqual(info.nameservers, ['ns2.example.org', 'ns3.example.org']);
+    assert.equal(info.contacts.tech, 'EX_NEW1');
+    assert.equal(info.registrant, 'EX_NEW1');
+    assert.ok(info.statuses.includes('clientHold'));
+    assert.deepEqual(info.dsData, []);
+    assert.equal(info.authInfo, 'Changed-Auth1');
+    await client.domain.update('new-example.in', { rem: { statuses: ['clientHold'] }, add: { dsData: [ds] } });
+    assert.deepEqual((await client.domain.info('new-example.in')).dsData, [ds]);
+    await assert.rejects(client.domain.update('new-example.in', {}), /nothing to update/);
+    await assert.rejects(client.domain.update('new-example.in', { add: { statuses: ['serverHold'] } }), /not a status a registrar can set/);
+  });
+
+  it('setNameservers sets an exact list, creating missing hosts', async () => {
+    const r = await client.domain.setNameservers('new-example.in', ['ns3.example.org', 'ns9.example.org']);
+    assert.deepEqual(r.added, ['ns9.example.org']);
+    assert.deepEqual(r.removed, ['ns2.example.org']);
+    assert.deepEqual(r.hostsCreated, ['ns9.example.org']);
+    const same = await client.domain.setNameservers('new-example.in', ['NS9.example.org', 'ns3.example.org']);
+    assert.deepEqual([same.added, same.removed, same.hostsCreated], [[], [], []]);
+    await assert.rejects(client.domain.setNameservers('new-example.in', []), /at least 1/);
+  });
+
+  it('setLock turns the transfer lock on and off, reporting whether it changed', async () => {
+    assert.deepEqual((({ locked, changed }) => ({ locked, changed }))(await client.domain.setLock('new-example.in', true)), { locked: true, changed: true });
+    assert.equal((await client.domain.setLock('new-example.in', true)).changed, false);
+    assert.ok((await client.domain.info('new-example.in')).statuses.includes('clientTransferProhibited'));
+    assert.equal((await client.domain.setLock('new-example.in', false)).changed, true);
+  });
+
+  it('setContacts changes only the roles that differ', async () => {
+    const r = await client.domain.setContacts('new-example.in', { registrant: 'EX_REG1', admin: 'EX_ADM1', tech: 'EX_TEC1' });
+    assert.deepEqual(r.changed, ['registrant', 'tech']);
+    const info = await client.domain.info('new-example.in');
+    assert.equal(info.contacts.tech, 'EX_TEC1');
+    assert.equal(info.registrant, 'EX_REG1');
+    assert.deepEqual((await client.domain.setContacts('new-example.in', { admin: 'EX_ADM1' })).changed, []);
+  });
+
+  it('getAuthCode and resetAuthCode (secure generator)', async () => {
+    const reset = await client.domain.resetAuthCode('new-example.in');
+    assert.equal(reset.authInfo.length, 16);
+    const got = await client.domain.getAuthCode('new-example.in');
+    assert.equal(got.authInfo, reset.authInfo);
+    assert.equal(got.sponsored, true);
+    assert.equal((await client.domain.resetAuthCode('new-example.in', 'Chosen-Code1')).authInfo, 'Chosen-Code1');
+  });
+
+  it('a domain of another registrar: info without its secrets, sponsored false', async () => {
+    fake.seedDomain('theirs.in', { clID: OTHER_REGISTRAR, authInfo: 'Their-Code1' });
+    const info = await client.domain.info('theirs.in');
+    assert.equal(info.sponsored, false);
+    assert.equal(info.authInfo, null);
+    assert.equal((await client.domain.getAuthCode('theirs.in')).authInfo, null);
+    const withCode = await client.domain.info('theirs.in', { authInfo: 'Their-Code1' });
+    assert.equal(withCode.registrant, 'EX_C1');
+  });
+
+  it('transfer request → query → (losing side) approve; and reject / cancel', async () => {
+    fake.seedDomain('incoming.in', { clID: OTHER_REGISTRAR, authInfo: 'Move-Code1' });
+    await assert.rejects(client.domain.transferRequest('incoming.in', { authInfo: 'Wrong-Code1' }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2202);
+    const req = await client.domain.transferRequest('incoming.in', { authInfo: 'Move-Code1', years: 1 });
+    assert.equal(req.trStatus, 'pending');
+    assert.equal(req.pending, true);
+    assert.equal(req.reID, CLIENT_ID);
+    assert.equal(req.acID, OTHER_REGISTRAR);
+    assert.equal((await client.domain.transferQuery('incoming.in')).trStatus, 'pending');
+    assert.equal((await client.domain.transferCancel('incoming.in')).trStatus, 'clientCancelled');
+
+    fake.seedDomain('outgoing.in', { transfer: { status: 'pending', reID: OTHER_REGISTRAR, reDate: new Date(), acID: CLIENT_ID, acDate: new Date() } });
+    assert.equal((await client.domain.transferReject('outgoing.in')).trStatus, 'clientRejected');
+    fake.seedDomain('outgoing2.in', { transfer: { status: 'pending', reID: OTHER_REGISTRAR, reDate: new Date(), acID: CLIENT_ID, acDate: new Date() } });
+    const ok = await client.domain.transferApprove('outgoing2.in');
+    assert.equal(ok.trStatus, 'clientApproved');
+    assert.match(ok.date.exDate!, /^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('delete → restore (RGP request) → restore report', async () => {
+    await client.domain.create({ name: 'restore-me.in', registrant: 'EX_REG1', contacts: {} });
+    await client.domain.delete('restore-me.in');
+    assert.deepEqual((await client.domain.info('restore-me.in')).rgpStatuses, ['redemptionPeriod']);
+    const r = await client.domain.restore('restore-me.in');
+    assert.deepEqual(r.rgpStatuses, ['pendingRestore']);
+    assert.equal(r.pending, true);
+    await client.domain.restoreReport('restore-me.in', {
+      preData: 'Registrant EX_REG1, name servers none',
+      postData: 'Registrant EX_REG1, name servers none',
+      delTime: new Date(Date.now() - 3_600_000),
+      resTime: new Date().toISOString(),
+      resReason: 'Registrant asked for the restore.',
+      statements: ['This registrar has not restored the domain to assume its rights.', 'The information in this report is true to the best of our knowledge.'],
+      other: 'none',
+    });
+    assert.deepEqual((await client.domain.info('restore-me.in')).rgpStatuses, []);
+  });
+
+  it('a reserved name is refused with the policy', async () => {
+    await assert.rejects(client.domain.create({ name: 'reserved.in', registrant: 'EX_REG1', contacts: {} }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2308 && /Reserved/.test(e.message));
+  });
+
+  it('validation runs before anything is sent', async () => {
+    const before = fake.received.length;
+    await assert.rejects(client.domain.create({ name: 'example.com', registrant: 'EX_REG1', contacts: {} }), /not a \.in name/);
+    await assert.rejects(client.domain.create({ name: 'ok.in', years: 11, registrant: 'EX_REG1', contacts: {} }), /1 to 10/);
+    await assert.rejects(client.domain.create({ name: 'ok.in', registrant: 'EX_REG1', contacts: {}, authInfo: 'abc' }), /6 to 64/);
+    await assert.rejects(client.domain.transferRequest('ok.in', { authInfo: '' }), /authInfo/);
+    await assert.rejects(client.domain.check([]), /at least 1/);
+    assert.equal(fake.received.length, before);
+  });
+});
+
+describe('poll', () => {
+  it('request → ack until empty', async () => {
+    while ((await client.poll.request()).count) await client.poll.ack((await client.poll.request()).id!);
+    fake.enqueue('Transfer requested for queued.in');
+    fake.enqueue('Second message');
+    const first = await client.poll.request();
+    assert.equal(first.code, 1301);
+    assert.equal(first.count, 2);
+    assert.equal(first.text, 'Transfer requested for queued.in');
+    assert.match(first.date.qDate!, /^\d{4}-\d{2}-\d{2}$/);
+    const ack = await client.poll.ack(first.id!);
+    assert.equal(ack.count, 1);
+    await client.poll.ack((await client.poll.request()).id!);
+    const empty = await client.poll.request();
+    assert.deepEqual([empty.code, empty.count, empty.id, empty.text], [1300, 0, null, null]);
+  });
+
+  it('a transfer message carries the transfer data', async () => {
+    fake.seedDomain('polled.in', { clID: OTHER_REGISTRAR, authInfo: 'Poll-Code1' });
+    await client.domain.transferRequest('polled.in', { authInfo: 'Poll-Code1' });
+    const m = await client.poll.request();
+    assert.equal(m.transfer!.name, 'polled.in');
+    assert.equal(m.transfer!.trStatus, 'pending');
+    await client.poll.ack(m.id!);
+  });
+});
+
+describe('generated XML', () => {
+  it('every frame sent validates against the IETF XSDs (epp, domain, contact, host, secDNS, rgp, fee)', (t) => {
+    if (!hasXmllint()) {
+      if (process.env.NIXI_REQUIRE_XMLLINT) assert.fail('xmllint is required (NIXI_REQUIRE_XMLLINT is set)');
+      return t.skip('xmllint is not installed');
+    }
+    const docs = fake.received;
+    assert.ok(docs.length > 80, `only ${docs.length} frames`);
+    const kinds = new Set(fake.commands);
+    for (const k of ['login', 'domain:check', 'domain:create', 'domain:renew', 'domain:update', 'domain:transfer:request', 'contact:create', 'contact:update', 'host:create', 'host:update', 'poll:req', 'poll:ack']) {
+      assert.ok(kinds.has(k), `no ${k} was sent`);
+    }
+    const failures = xsdFailures(docs);
+    assert.deepEqual(failures, []);
+  });
+});

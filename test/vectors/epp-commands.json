@@ -1,0 +1,405 @@
+{
+  "about": "Expected EPP command XML for given inputs, shared with AllsWeb's TypeScript and PHP EPP code: the library's builders must produce exactly these bytes. The vector that needs the exAvail extension (offered by the previous .IN platform, not by the current one) is left out.",
+  "vectors": [
+    {
+      "name": "login (module objURIs + negotiated extURIs)",
+      "command": "login",
+      "args": {
+        "clID": "reg_test",
+        "pw": "p&ss<word>\"'",
+        "objURIs": [
+          "urn:ietf:params:xml:ns:domain-1.0",
+          "urn:ietf:params:xml:ns:contact-1.0",
+          "urn:ietf:params:xml:ns:host-1.0"
+        ],
+        "extURIs": [
+          "urn:ietf:params:xml:ns:idn-1.0",
+          "urn:ietf:params:xml:ns:secDNS-1.1",
+          "urn:ar:params:xml:ns:exAvail-1.0"
+        ]
+      },
+      "clTRID": "AB-login-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><login><clID>reg_test</clID><pw>p&amp;ss&lt;word&gt;&quot;&apos;</pw><options><version>1.0</version><lang>en</lang></options><svcs><objURI>urn:ietf:params:xml:ns:domain-1.0</objURI><objURI>urn:ietf:params:xml:ns:contact-1.0</objURI><objURI>urn:ietf:params:xml:ns:host-1.0</objURI><svcExtension><extURI>urn:ietf:params:xml:ns:idn-1.0</extURI><extURI>urn:ietf:params:xml:ns:secDNS-1.1</extURI><extURI>urn:ar:params:xml:ns:exAvail-1.0</extURI></svcExtension></svcs></login><clTRID>AB-login-1</clTRID></command></epp>"
+    },
+    {
+      "name": "login without extensions",
+      "command": "login",
+      "args": {
+        "clID": "reg_test",
+        "pw": "pw",
+        "objURIs": [
+          "urn:ietf:params:xml:ns:domain-1.0"
+        ],
+        "extURIs": []
+      },
+      "clTRID": "AB-login-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><login><clID>reg_test</clID><pw>pw</pw><options><version>1.0</version><lang>en</lang></options><svcs><objURI>urn:ietf:params:xml:ns:domain-1.0</objURI></svcs></login><clTRID>AB-login-2</clTRID></command></epp>"
+    },
+    {
+      "name": "logout",
+      "command": "logout",
+      "args": {},
+      "clTRID": "AB-logout-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><logout/><clTRID>AB-logout-1</clTRID></command></epp>"
+    },
+    {
+      "name": "domain check plain",
+      "command": "domainCheck",
+      "args": {
+        "names": [
+          "example.in"
+        ],
+        "exAvail": false
+      },
+      "clTRID": "AB-dc-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><check><domain:check xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name></domain:check></check><clTRID>AB-dc-2</clTRID></command></epp>"
+    },
+    {
+      "name": "domain info",
+      "command": "domainInfo",
+      "args": {
+        "name": "example.in"
+      },
+      "clTRID": "AB-di-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><info><domain:info xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name></domain:info></info><clTRID>AB-di-1</clTRID></command></epp>"
+    },
+    {
+      "name": "domain create",
+      "command": "domainCreate",
+      "args": {
+        "name": "example.in",
+        "years": 2,
+        "nameservers": [
+          "ns1.example.net",
+          "ns2.example.net"
+        ],
+        "registrant": "AB_C1",
+        "contacts": {
+          "admin": "AB_C1",
+          "tech": "AB_C2",
+          "billing": "AB_C1"
+        },
+        "authInfo": "Aa1!&<>\"x"
+      },
+      "clTRID": "AB-dcr-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><create><domain:create xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name><domain:period unit=\"y\">2</domain:period><domain:ns><domain:hostObj>ns1.example.net</domain:hostObj><domain:hostObj>ns2.example.net</domain:hostObj></domain:ns><domain:registrant>AB_C1</domain:registrant><domain:contact type=\"admin\">AB_C1</domain:contact><domain:contact type=\"tech\">AB_C2</domain:contact><domain:contact type=\"billing\">AB_C1</domain:contact><domain:authInfo><domain:pw>Aa1!&amp;&lt;&gt;&quot;x</domain:pw></domain:authInfo></domain:create></create><clTRID>AB-dcr-1</clTRID></command></epp>"
+    },
+    {
+      "name": "domain create without nameservers",
+      "command": "domainCreate",
+      "args": {
+        "name": "example.in",
+        "years": 1,
+        "nameservers": [],
+        "registrant": "AB_C1",
+        "contacts": {
+          "admin": "AB_C1",
+          "tech": "AB_C2",
+          "billing": "AB_C1"
+        },
+        "authInfo": "Aa1!&<>\"x"
+      },
+      "clTRID": "AB-dcr-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><create><domain:create xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name><domain:period unit=\"y\">1</domain:period><domain:registrant>AB_C1</domain:registrant><domain:contact type=\"admin\">AB_C1</domain:contact><domain:contact type=\"tech\">AB_C2</domain:contact><domain:contact type=\"billing\">AB_C1</domain:contact><domain:authInfo><domain:pw>Aa1!&amp;&lt;&gt;&quot;x</domain:pw></domain:authInfo></domain:create></create><clTRID>AB-dcr-2</clTRID></command></epp>"
+    },
+    {
+      "name": "domain renew",
+      "command": "domainRenew",
+      "args": {
+        "name": "example.in",
+        "curExpDate": "2027-10-03",
+        "years": 1
+      },
+      "clTRID": "AB-dre-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><renew><domain:renew xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name><domain:curExpDate>2027-10-03</domain:curExpDate><domain:period unit=\"y\">1</domain:period></domain:renew></renew><clTRID>AB-dre-1</clTRID></command></epp>"
+    },
+    {
+      "name": "domain transfer request",
+      "command": "domainTransfer",
+      "args": {
+        "op": "request",
+        "name": "example.in",
+        "authInfo": "Tr&ns<f>er1",
+        "years": 1
+      },
+      "clTRID": "AB-dtr-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><transfer op=\"request\"><domain:transfer xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name><domain:period unit=\"y\">1</domain:period><domain:authInfo><domain:pw>Tr&amp;ns&lt;f&gt;er1</domain:pw></domain:authInfo></domain:transfer></transfer><clTRID>AB-dtr-1</clTRID></command></epp>"
+    },
+    {
+      "name": "domain transfer query",
+      "command": "domainTransfer",
+      "args": {
+        "op": "query",
+        "name": "example.in"
+      },
+      "clTRID": "AB-dtr-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><transfer op=\"query\"><domain:transfer xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name></domain:transfer></transfer><clTRID>AB-dtr-2</clTRID></command></epp>"
+    },
+    {
+      "name": "domain transfer cancel",
+      "command": "domainTransfer",
+      "args": {
+        "op": "cancel",
+        "name": "example.in"
+      },
+      "clTRID": "AB-dtr-3",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><transfer op=\"cancel\"><domain:transfer xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name></domain:transfer></transfer><clTRID>AB-dtr-3</clTRID></command></epp>"
+    },
+    {
+      "name": "domain update (everything)",
+      "command": "domainUpdate",
+      "args": {
+        "name": "example.in",
+        "add": {
+          "ns": [
+            "ns3.example.net"
+          ],
+          "contacts": [
+            {
+              "type": "tech",
+              "id": "AB_C3"
+            }
+          ],
+          "statuses": [
+            "clientTransferProhibited"
+          ]
+        },
+        "rem": {
+          "ns": [
+            "ns1.example.net"
+          ],
+          "contacts": [
+            {
+              "type": "tech",
+              "id": "AB_C2"
+            }
+          ]
+        },
+        "chg": {
+          "registrant": "AB_C3",
+          "authInfo": "N3w&Auth!"
+        }
+      },
+      "clTRID": "AB-du-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><update><domain:update xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name><domain:add><domain:ns><domain:hostObj>ns3.example.net</domain:hostObj></domain:ns><domain:contact type=\"tech\">AB_C3</domain:contact><domain:status s=\"clientTransferProhibited\"/></domain:add><domain:rem><domain:ns><domain:hostObj>ns1.example.net</domain:hostObj></domain:ns><domain:contact type=\"tech\">AB_C2</domain:contact></domain:rem><domain:chg><domain:registrant>AB_C3</domain:registrant><domain:authInfo><domain:pw>N3w&amp;Auth!</domain:pw></domain:authInfo></domain:chg></domain:update></update><clTRID>AB-du-1</clTRID></command></epp>"
+    },
+    {
+      "name": "domain update lock only",
+      "command": "domainUpdate",
+      "args": {
+        "name": "example.in",
+        "add": {
+          "statuses": [
+            "clientTransferProhibited"
+          ]
+        }
+      },
+      "clTRID": "AB-du-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><update><domain:update xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name><domain:add><domain:status s=\"clientTransferProhibited\"/></domain:add></domain:update></update><clTRID>AB-du-2</clTRID></command></epp>"
+    },
+    {
+      "name": "domain update unlock only",
+      "command": "domainUpdate",
+      "args": {
+        "name": "example.in",
+        "rem": {
+          "statuses": [
+            "clientTransferProhibited"
+          ]
+        }
+      },
+      "clTRID": "AB-du-3",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><update><domain:update xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name><domain:rem><domain:status s=\"clientTransferProhibited\"/></domain:rem></domain:update></update><clTRID>AB-du-3</clTRID></command></epp>"
+    },
+    {
+      "name": "contact check",
+      "command": "contactCheck",
+      "args": {
+        "ids": [
+          "AB_C1",
+          "AB_C2"
+        ]
+      },
+      "clTRID": "AB-cc-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><check><contact:check xmlns:contact=\"urn:ietf:params:xml:ns:contact-1.0\"><contact:id>AB_C1</contact:id><contact:id>AB_C2</contact:id></contact:check></check><clTRID>AB-cc-1</clTRID></command></epp>"
+    },
+    {
+      "name": "contact create (escaping, all fields)",
+      "command": "contactCreate",
+      "args": {
+        "id": "AB_C1",
+        "contact": {
+          "name": "Asha & Ravi <Kumar>",
+          "org": "Chai \"Wala\" Pvt Ltd",
+          "street": [
+            "12, MG Road",
+            "Near O'Neil Café"
+          ],
+          "city": "Jaipur",
+          "sp": "Rajasthan",
+          "pc": "302001",
+          "cc": "IN",
+          "voice": "+91.9876543210",
+          "fax": null,
+          "email": "asha@example.in"
+        },
+        "authInfo": "C0nt&ct!"
+      },
+      "clTRID": "AB-ccr-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><create><contact:create xmlns:contact=\"urn:ietf:params:xml:ns:contact-1.0\"><contact:id>AB_C1</contact:id><contact:postalInfo type=\"int\"><contact:name>Asha &amp; Ravi &lt;Kumar&gt;</contact:name><contact:org>Chai &quot;Wala&quot; Pvt Ltd</contact:org><contact:addr><contact:street>12, MG Road</contact:street><contact:street>Near O&apos;Neil Café</contact:street><contact:city>Jaipur</contact:city><contact:sp>Rajasthan</contact:sp><contact:pc>302001</contact:pc><contact:cc>IN</contact:cc></contact:addr></contact:postalInfo><contact:voice>+91.9876543210</contact:voice><contact:email>asha@example.in</contact:email><contact:authInfo><contact:pw>C0nt&amp;ct!</contact:pw></contact:authInfo></contact:create></create><clTRID>AB-ccr-1</clTRID></command></epp>"
+    },
+    {
+      "name": "contact create (minimal + fax)",
+      "command": "contactCreate",
+      "args": {
+        "id": "AB_C2",
+        "contact": {
+          "name": "Solo Person",
+          "org": null,
+          "street": [
+            "1 Main St"
+          ],
+          "city": "Pune",
+          "sp": null,
+          "pc": null,
+          "cc": "IN",
+          "voice": "+91.2012345678",
+          "fax": "+91.2012345679",
+          "email": "s@example.in"
+        },
+        "authInfo": "Abcdef1!"
+      },
+      "clTRID": "AB-ccr-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><create><contact:create xmlns:contact=\"urn:ietf:params:xml:ns:contact-1.0\"><contact:id>AB_C2</contact:id><contact:postalInfo type=\"int\"><contact:name>Solo Person</contact:name><contact:addr><contact:street>1 Main St</contact:street><contact:city>Pune</contact:city><contact:cc>IN</contact:cc></contact:addr></contact:postalInfo><contact:voice>+91.2012345678</contact:voice><contact:fax>+91.2012345679</contact:fax><contact:email>s@example.in</contact:email><contact:authInfo><contact:pw>Abcdef1!</contact:pw></contact:authInfo></contact:create></create><clTRID>AB-ccr-2</clTRID></command></epp>"
+    },
+    {
+      "name": "contact info",
+      "command": "contactInfo",
+      "args": {
+        "id": "AB_C1"
+      },
+      "clTRID": "AB-ci-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><info><contact:info xmlns:contact=\"urn:ietf:params:xml:ns:contact-1.0\"><contact:id>AB_C1</contact:id></contact:info></info><clTRID>AB-ci-1</clTRID></command></epp>"
+    },
+    {
+      "name": "contact update",
+      "command": "contactUpdate",
+      "args": {
+        "id": "AB_C1",
+        "contact": {
+          "name": "Asha & Ravi <Kumar>",
+          "org": "Chai \"Wala\" Pvt Ltd",
+          "street": [
+            "12, MG Road",
+            "Near O'Neil Café"
+          ],
+          "city": "Jaipur",
+          "sp": "Rajasthan",
+          "pc": "302001",
+          "cc": "IN",
+          "voice": "+91.9876543210",
+          "fax": null,
+          "email": "asha@example.in"
+        }
+      },
+      "clTRID": "AB-cu-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><update><contact:update xmlns:contact=\"urn:ietf:params:xml:ns:contact-1.0\"><contact:id>AB_C1</contact:id><contact:chg><contact:postalInfo type=\"int\"><contact:name>Asha &amp; Ravi &lt;Kumar&gt;</contact:name><contact:org>Chai &quot;Wala&quot; Pvt Ltd</contact:org><contact:addr><contact:street>12, MG Road</contact:street><contact:street>Near O&apos;Neil Café</contact:street><contact:city>Jaipur</contact:city><contact:sp>Rajasthan</contact:sp><contact:pc>302001</contact:pc><contact:cc>IN</contact:cc></contact:addr></contact:postalInfo><contact:voice>+91.9876543210</contact:voice><contact:email>asha@example.in</contact:email></contact:chg></contact:update></update><clTRID>AB-cu-1</clTRID></command></epp>"
+    },
+    {
+      "name": "host check",
+      "command": "hostCheck",
+      "args": {
+        "names": [
+          "ns1.example.in"
+        ]
+      },
+      "clTRID": "AB-hc-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><check><host:check xmlns:host=\"urn:ietf:params:xml:ns:host-1.0\"><host:name>ns1.example.in</host:name></host:check></check><clTRID>AB-hc-1</clTRID></command></epp>"
+    },
+    {
+      "name": "host create v4+v6",
+      "command": "hostCreate",
+      "args": {
+        "name": "ns1.example.in",
+        "addrs": [
+          "192.0.2.1",
+          "2001:db8::1"
+        ]
+      },
+      "clTRID": "AB-hcr-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><create><host:create xmlns:host=\"urn:ietf:params:xml:ns:host-1.0\"><host:name>ns1.example.in</host:name><host:addr ip=\"v4\">192.0.2.1</host:addr><host:addr ip=\"v6\">2001:db8::1</host:addr></host:create></create><clTRID>AB-hcr-1</clTRID></command></epp>"
+    },
+    {
+      "name": "host create external",
+      "command": "hostCreate",
+      "args": {
+        "name": "ns1.example.net",
+        "addrs": []
+      },
+      "clTRID": "AB-hcr-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><create><host:create xmlns:host=\"urn:ietf:params:xml:ns:host-1.0\"><host:name>ns1.example.net</host:name></host:create></create><clTRID>AB-hcr-2</clTRID></command></epp>"
+    },
+    {
+      "name": "host info",
+      "command": "hostInfo",
+      "args": {
+        "name": "ns1.example.in"
+      },
+      "clTRID": "AB-hi-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><info><host:info xmlns:host=\"urn:ietf:params:xml:ns:host-1.0\"><host:name>ns1.example.in</host:name></host:info></info><clTRID>AB-hi-1</clTRID></command></epp>"
+    },
+    {
+      "name": "host update",
+      "command": "hostUpdate",
+      "args": {
+        "name": "ns1.example.in",
+        "add": [
+          "192.0.2.2"
+        ],
+        "rem": [
+          "192.0.2.1"
+        ]
+      },
+      "clTRID": "AB-hu-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><update><host:update xmlns:host=\"urn:ietf:params:xml:ns:host-1.0\"><host:name>ns1.example.in</host:name><host:add><host:addr ip=\"v4\">192.0.2.2</host:addr></host:add><host:rem><host:addr ip=\"v4\">192.0.2.1</host:addr></host:rem></host:update></update><clTRID>AB-hu-1</clTRID></command></epp>"
+    },
+    {
+      "name": "host delete",
+      "command": "hostDelete",
+      "args": {
+        "name": "ns1.example.in"
+      },
+      "clTRID": "AB-hd-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><delete><host:delete xmlns:host=\"urn:ietf:params:xml:ns:host-1.0\"><host:name>ns1.example.in</host:name></host:delete></delete><clTRID>AB-hd-1</clTRID></command></epp>"
+    },
+    {
+      "name": "poll req",
+      "command": "poll",
+      "args": {
+        "op": "req",
+        "msgId": null
+      },
+      "clTRID": "AB-pr-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><poll op=\"req\"/><clTRID>AB-pr-1</clTRID></command></epp>"
+    },
+    {
+      "name": "poll ack",
+      "command": "poll",
+      "args": {
+        "op": "ack",
+        "msgId": "12345"
+      },
+      "clTRID": "AB-pa-1",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><poll op=\"ack\" msgID=\"12345\"/><clTRID>AB-pa-1</clTRID></command></epp>"
+    },
+    {
+      "name": "control characters are dropped",
+      "command": "domainInfo",
+      "args": {
+        "name": "exa\u0001mple.in"
+      },
+      "clTRID": "AB-di-2",
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><epp xmlns=\"urn:ietf:params:xml:ns:epp-1.0\"><command><info><domain:info xmlns:domain=\"urn:ietf:params:xml:ns:domain-1.0\"><domain:name>example.in</domain:name></domain:info></info><clTRID>AB-di-2</clTRID></command></epp>"
+    }
+  ]
+}
