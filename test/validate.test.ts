@@ -95,9 +95,23 @@ describe('host names and addresses', () => {
     refused(() => v.hostName('ns1.example.123'));
   });
 
-  it('IP addresses with their version', () => {
+  it('IP addresses with their version, in canonical form (RFC 5952 for IPv6)', () => {
     assert.deepEqual(v.ipAddress('203.0.113.10'), { ip: '203.0.113.10', version: 'v4' });
     assert.deepEqual(v.ipAddress('2001:DB8::1'), { ip: '2001:db8::1', version: 'v6' });
+    const canonical: Array<[string, string]> = [
+      ['2400:1234:0:0:5:6:7:8', '2400:1234::5:6:7:8'],
+      ['2001:0db8:0000:0000:0000:0000:0000:0001', '2001:db8::1'],
+      ['2001:db8:0:1:0:0:0:1', '2001:db8:0:1::1'],
+      ['2001:db8:0:0:1:0:0:1', '2001:db8::1:0:0:1'],
+      ['2001:db8:0:1:1:1:1:1', '2001:db8:0:1:1:1:1:1'],
+      ['0:0:0:0:0:0:0:0', '::'],
+      ['::FFFF:1.2.3.4', '::ffff:1.2.3.4'],
+    ];
+    for (const [given, want] of canonical) assert.equal(v.ipAddress(given).ip, want, given);
+    assert.deepEqual(v.ipAddresses(['2400:1234::53', '2400:1234:0:0:0:0:0:53']), ['2400:1234::53'], 'one address in two spellings is one address');
+    assert.equal(v.canonicalIp('2400:ABCD:0:0:5:6:7:8'), '2400:abcd::5:6:7:8');
+    refused(() => v.ipAddress('fe80::1%eth0'), /zone/);
+    refused(() => v.ipAddress('1.02.3.4'));
     refused(() => v.ipAddress('203.0.113.256'));
     refused(() => v.ipAddress('example.in'));
   });

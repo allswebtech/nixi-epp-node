@@ -6,6 +6,7 @@
 // See README.md, "OT&E live suite", for the variables and what each scenario records.
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { SocketAddress, isIP } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -73,7 +74,9 @@ const TRANSFER_WAIT = Number(env.NIXI_OTE_TRANSFER_WAIT || 0);
 const IDN_TABLE = env.NIXI_OTE_IDN_TABLE || 'hi';
 // Glue for the in-zone host of S05: public addresses of a machine you control (OT&E refuses
 // documentation and other special-use ranges, and an in-zone host without glue).
-const GLUE = [env.NIXI_OTE_GLUE_IPV4, env.NIXI_OTE_GLUE_IPV6].filter(Boolean);
+// Canonical form (RFC 5952 for IPv6), as the library returns addresses; OT&E writes IPv6 expanded.
+const canonical = (a) => (isIP(a) ? new SocketAddress({ address: a, family: isIP(a) === 4 ? 'ipv4' : 'ipv6' }).address : a);
+const GLUE = [env.NIXI_OTE_GLUE_IPV4, env.NIXI_OTE_GLUE_IPV6].filter(Boolean).map((a) => canonical(a.trim()));
 const READ_TIMEOUT = Number(env.NIXI_OTE_READ_TIMEOUT || 60);
 
 const started = new Date();
@@ -342,10 +345,10 @@ S.S05 = async () => {
   const made = await step('S05.1', `host:create (in-zone, ${GLUE.length === 2 ? 'v4+v6' : 'one address'})`, { ok: true }, () => c.host.create(h, GLUE));
   if (made.res) report.created.A.hosts.push(h);
   else return;
-  await step('S05.2', 'host:info', { ok: true, check: (r) => GLUE.every((a) => r.addrs.includes(a.toLowerCase())) || `addrs ${r.addrs}` }, () => c.host.info(h));
+  await step('S05.2', 'host:info', { ok: true, check: (r) => GLUE.every((a) => r.addrs.includes(a)) || `addrs ${r.addrs}` }, () => c.host.info(h));
   if (GLUE.length === 2) {
     await step('S05.3', 'host:update addrs (IPv4 only)', { ok: true }, () => c.host.setAddresses(h, [GLUE[0]]));
-    await step('S05.4', 'host:info', { ok: true, check: (r) => (r.addrs.length === 1 && r.addrs[0] === GLUE[0].toLowerCase()) || `addrs ${r.addrs}` }, () => c.host.info(h));
+    await step('S05.4', 'host:info', { ok: true, check: (r) => (r.addrs.length === 1 && r.addrs[0] === GLUE[0]) || `addrs ${r.addrs}` }, () => c.host.info(h));
   } else note('S05.3', 'one glue address given: the address update is skipped');
   await step('S05.5', 'domain:update NS (child host)', { ok: true }, () => c.domain.setNameservers(d1, [h, nsExt[0]]));
   await step('S05.6', 'domain:info', { ok: true, check: (r) => r.nameservers.includes(h) || `NS ${r.nameservers}` }, () => c.domain.info(d1));

@@ -115,7 +115,8 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
     const r = await runSuite({
       ...accountEnv(),
       NIXI_OTE_GLUE_IPV4: '1.2.3.4',
-      NIXI_OTE_GLUE_IPV6: '2400:1234::53',
+      // Written expanded, as an operator might: the suite and the library compare canonical forms.
+      NIXI_OTE_GLUE_IPV6: '2400:1234:0:0:0:0:0:53',
       NIXI_OTE_PREFIX: 'OTE',
       NIXI_OTE_OUT: out,
       NIXI_OTE_IDLE_SECONDS: '8',

@@ -6,7 +6,7 @@
  * error codes). `received` holds every frame the client sent, for the XSD check.
  */
 import { randomBytes } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
+import { SocketAddress, type AddressInfo } from 'node:net';
 import tls from 'node:tls';
 
 import { NS } from '../../src/namespaces.js';
@@ -141,6 +141,23 @@ class Refusal extends Error {
 }
 
 const iso = (d: Date) => d.toISOString();
+/** The registry keeps addresses parsed: any spelling of one address is the same address. */
+const ipKey = (a: string) => {
+  try {
+    return new SocketAddress({ address: a, family: a.includes(':') ? 'ipv6' : 'ipv4' }).address;
+  } catch {
+    return a.toLowerCase();
+  }
+};
+/** How OT&E writes an IPv6 address back: all eight groups, no "::" (2400:1234:0:0:5:6:7:8 for 2400:1234::5:6:7:8, run 2 of 12 Dec 2026). */
+const expanded = (a: string) => {
+  const k = ipKey(a);
+  if (!k.includes(':') || k.includes('.')) return k;
+  const [head = '', tail = ''] = k.split('::');
+  const h = head ? head.split(':') : [];
+  const t = k.includes('::') ? (tail ? tail.split(':') : []) : [];
+  return [...h, ...Array<string>(8 - h.length - t.length).fill('0'), ...t].join(':');
+};
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const addYears = (d: Date, y: number) => {
   const out = new Date(d.getTime());
@@ -710,14 +727,17 @@ export class FakeRegistry {
       case 'host:info': {
         const h = this.hosts.get(textOf(obj, NS.host, 'name') ?? '');
         if (!h) throw new Refusal(2303, '#20014 - host object not found using search term');
-        const addrs = h.addrs.map((a) => `<host:addr ip="${a.includes(':') ? 'v6' : 'v4'}">${a}</host:addr>`).join('');
+        const addrs = h.addrs.map((a) => `<host:addr ip="${a.includes(':') ? 'v6' : 'v4'}">${expanded(a)}</host:addr>`).join('');
         return this.response(1000, clTRID, `<host:infData xmlns:host="${NS.host}"><host:name>${esc(h.name)}</host:name><host:roid>${h.roid}</host:roid>${h.statuses.map((x) => `<host:status s="${x}"/>`).join('')}${addrs}<host:clID>${esc(h.clID)}</host:clID><host:crID>${esc(h.clID)}</host:crID><host:crDate>${iso(h.crDate)}</host:crDate></host:infData>`);
       }
       case 'host:update': {
         const h = this.hosts.get(textOf(obj, NS.host, 'name') ?? '');
         if (!h) throw new Refusal(2303);
-        for (const a of children(child(obj, NS.host, 'rem'), NS.host, 'addr')) h.addrs = h.addrs.filter((x) => x !== a.text.trim());
-        for (const a of children(child(obj, NS.host, 'add'), NS.host, 'addr')) h.addrs.push(a.text.trim());
+        for (const a of children(child(obj, NS.host, 'rem'), NS.host, 'addr')) h.addrs = h.addrs.filter((x) => ipKey(x) !== ipKey(a.text.trim()));
+        for (const a of children(child(obj, NS.host, 'add'), NS.host, 'addr')) {
+          if (h.addrs.some((x) => ipKey(x) === ipKey(a.text.trim()))) throw new Refusal(2302, 'host - address association already exists');
+          h.addrs.push(a.text.trim());
+        }
         for (const st of children(child(obj, NS.host, 'rem'), NS.host, 'status')) h.statuses = h.statuses.filter((x) => x !== st.attrs.s);
         for (const st of children(child(obj, NS.host, 'add'), NS.host, 'status')) h.statuses.push(st.attrs.s!);
         const newName = textOf(child(obj, NS.host, 'chg'), NS.host, 'name');

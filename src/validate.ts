@@ -2,7 +2,7 @@
  * Checks made before anything is sent. Each failure is a `validation` error that names the field,
  * so a mistake costs no registry session and no registry error code.
  */
-import { BlockList, isIP } from 'node:net';
+import { BlockList, SocketAddress, isIP } from 'node:net';
 import { domainToASCII, domainToUnicode } from 'node:url';
 
 import { invalid } from './errors.js';
@@ -181,11 +181,25 @@ export function dateTime(value: unknown, field: string): string {
   return new Date(t).toISOString();
 }
 
+/**
+ * The canonical text of an IP address, so that two spellings of one address compare equal:
+ * RFC 5952 for IPv6 (lower case, "::" for the longest run of zero groups, no leading zeros) and
+ * the dotted quad for IPv4. Null when the value is not an address. OT&E writes IPv6 back with
+ * every group (2400:1234:0:0:5:6:7:8 for 2400:1234::5:6:7:8), so a plain string comparison would see a change.
+ */
+export function canonicalIp(value: string): string | null {
+  const kind = isIP(value);
+  if (kind === 0 || value.includes('%')) return null;
+  return new SocketAddress({ address: value, family: kind === 4 ? 'ipv4' : 'ipv6' }).address;
+}
+
+/** An IP address, returned in canonical form (see `canonicalIp`). */
 export function ipAddress(value: unknown, field = 'address'): { ip: string; version: 'v4' | 'v6' } {
-  const v = str(value, field).trim().toLowerCase();
-  const kind = isIP(v);
-  if (kind === 0) throw invalid(`${field} "${v.slice(0, 50)}" is not an IP address`);
-  return { ip: v, version: kind === 4 ? 'v4' : 'v6' };
+  const v = str(value, field).trim();
+  if (v.includes('%') && isIP(v) === 6) throw invalid(`${field} "${v.slice(0, 50)}" has a zone index ("%…"), which a name server address cannot have`);
+  const ip = canonicalIp(v);
+  if (ip === null) throw invalid(`${field} "${v.slice(0, 50)}" is not an IP address`);
+  return { ip, version: isIP(ip) === 4 ? 'v4' : 'v6' };
 }
 
 export function ipAddresses(value: unknown, field = 'addrs'): string[] {

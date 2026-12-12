@@ -470,6 +470,7 @@ export interface HostInfo extends ResultMeta {
   name: string;
   roid: string | null;
   statuses: string[];
+  /** Addresses in canonical form: RFC 5952 for IPv6 (the registry writes them expanded), dotted quad for IPv4. */
   addrs: string[];
   clID: string | null;
   crID: string | null;
@@ -499,6 +500,7 @@ export interface HostEnsureResult extends ResultMeta {
 
 export interface SetAddressesResult extends ResultMeta {
   name: string;
+  /** Canonical form, like `HostInfo.addrs`. */
   added: string[];
   removed: string[];
 }

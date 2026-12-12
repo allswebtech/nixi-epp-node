@@ -148,6 +148,29 @@ describe('hosts', () => {
     assert.deepEqual(err.reasons, ['host ns9.nsglue-example.in requires glue'], 'the reason is read from <result><value><msg>');
   });
 
+  it('addresses are compared and returned in canonical form (RFC 5952); OT&E writes IPv6 back expanded', async () => {
+    fake.seedDomain('canon-example.in');
+    await client.host.create('ns1.canon-example.in', ['2400:1234:0000::5:6:7:8', GLUE4]);
+    const raw = (await (async () => {
+      const { client: c, events } = clientFor(fake, pki);
+      await c.withSession((s) => s.host.info('ns1.canon-example.in'));
+      return events.find((e) => e.command === 'host:info')!.response!;
+    })());
+    assert.match(raw, /2400:1234:0:0:5:6:7:8/, 'the fake answers as OT&E does');
+    const info = await client.host.info('ns1.canon-example.in');
+    assert.deepEqual(info.addrs, ['2400:1234::5:6:7:8', GLUE4]);
+    // The same addresses in another spelling: nothing to change, nothing sent but the info.
+    const from = fake.commands.length;
+    const same = await client.host.setAddresses('ns1.canon-example.in', ['2400:1234:0:0:5:6:7:8', GLUE4]);
+    assert.deepEqual([same.added, same.removed], [[], []]);
+    assert.deepEqual(fake.commands.slice(from), ['host:info']);
+    // A real change: the result lists canonical addresses.
+    const r = await client.host.setAddresses('ns1.canon-example.in', ['2400:1234:0:0:0:0:0:53']);
+    assert.deepEqual(r.added, ['2400:1234::53']);
+    assert.deepEqual(r.removed, ['2400:1234::5:6:7:8', GLUE4]);
+    assert.deepEqual((await client.host.info('ns1.canon-example.in')).addrs, ['2400:1234::53']);
+  });
+
   it('ensure creates only the missing hosts', async () => {
     await client.host.create('ns1.example.net');
     const r = await client.host.ensure(['ns1.example.net', 'ns2.example.net']);

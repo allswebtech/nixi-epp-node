@@ -69,10 +69,11 @@ export class HostCommands {
 
   async info(name: string): Promise<HostInfo> {
     const n = v.hostName(name);
-    return this.#r.exclusive(() => this.#info(n));
+    return this.#r.exclusive(async () => (await this.#info(n)).info);
   }
 
-  async #info(name: string): Promise<HostInfo> {
+  /** The host, its addresses in canonical form, and each one as the registry spelled it. */
+  async #info(name: string): Promise<{ info: HostInfo; spelled: Map<string, string> }> {
     const res = await this.#r.send('host:info', (id) => build.hostInfo(name, id));
     const d = resData(res, NS.host, 'infData');
     if (!d) throw this.#r.fault('host:info answered without host:infData');
@@ -80,14 +81,17 @@ export class HostCommands {
     const crDate = iso('crDate');
     const upDate = iso('upDate');
     const trDate = iso('trDate');
-    return {
+    const spelled = new Map<string, string>();
+    for (const a of children(d, NS.host, 'addr')) {
+      const raw = a.text.trim();
+      if (raw) spelled.set(v.canonicalIp(raw) ?? raw.toLowerCase(), raw);
+    }
+    const info: HostInfo = {
       ...meta(res),
       name: (textOf(d, NS.host, 'name') ?? name).toLowerCase(),
       roid: textOf(d, NS.host, 'roid'),
       statuses: statusesOf(d, NS.host),
-      addrs: children(d, NS.host, 'addr')
-        .map((a) => a.text.trim().toLowerCase())
-        .filter(Boolean),
+      addrs: [...spelled.keys()],
       clID: textOf(d, NS.host, 'clID'),
       crID: textOf(d, NS.host, 'crID'),
       upID: textOf(d, NS.host, 'upID'),
@@ -96,6 +100,7 @@ export class HostCommands {
       trDate,
       date: { crDate: dayOf(crDate), upDate: dayOf(upDate), trDate: dayOf(trDate) },
     };
+    return { info, spelled };
   }
 
   /**
@@ -154,11 +159,14 @@ export class HostCommands {
     const wanted = v.hostAddresses(addrs);
     if (!wanted.length && v.isInZone(n)) throw invalid(needsGlue([n]));
     return this.#r.exclusive(async () => {
-      const info = await this.#info(n);
+      // Both sides canonical, so a registry that spells an address differently is no change.
+      const { info, spelled } = await this.#info(n);
       const added = wanted.filter((ip) => !info.addrs.includes(ip));
       const removed = info.addrs.filter((ip) => !wanted.includes(ip));
       if (!added.length && !removed.length) return { ...pickMeta(info), name: n, added, removed };
-      const res = await this.#r.send('host:update', (id) => build.hostUpdate(n, { add: { addrs: added }, rem: { addrs: removed } }, id));
+      // A removal names the address as the registry spelled it.
+      const rem = removed.map((ip) => spelled.get(ip) ?? ip);
+      const res = await this.#r.send('host:update', (id) => build.hostUpdate(n, { add: { addrs: added }, rem: { addrs: rem } }, id));
       return { ...meta(res), name: n, added, removed };
     });
   }
