@@ -8,7 +8,7 @@ Key facts:
 
 - Hosts: production `epp.nixiregistry.in:700`, OT&E (test) `epp.ote.nixiregistry.in:700`; pick with `environment: 'production' | 'ote'`. The registry's server root CAs are bundled; certificate verification cannot be switched off.
 - Login needs: client ID, an EPP password of 6 to 16 characters (the registry does not offer loginSec, RFC 8807), a client certificate issued in the registry console (EPP Certificates > New, RSA 4096 CSR) with its key, and a whitelisted IP address.
-- Extensions used when the greeting offers them: secDNS-1.1 (DNSSEC), rgp-1.0 (restore), fee-0.7 (prices). The registry ends a session after 30 s idle and allows 10 sessions per registrar.
+- Extensions used when the greeting offers them: secDNS-1.1 (DNSSEC), rgp-1.0 (restore), fee-0.7 (prices), idn-1.0 (internationalised names under .in: Unicode or A-label in, `name` and `uname` out, `idnTable` on create; .भारत is not supported). The registry ends a session after 30 s idle and allows 10 sessions per registrar.
 - Every error is `NixiEppError` with `kind` (config, client_cert, server_cert, connect, timeout, transport, protocol, auth, command, validation) and `retryable`; `eppCode` for registry answers.
 
 Key API:

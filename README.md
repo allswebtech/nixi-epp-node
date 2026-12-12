@@ -35,7 +35,8 @@ A PHP library with the same API exists too: [allswebtech/nixi-epp-php](https://g
 
 - **Every command a registrar needs:** domain check (with prices), info, create, renew, update, delete, transfer (request, query, approve, reject, cancel), RGP restore and restore report; contact and host check, info, create, update, delete; poll request and ack; hello.
 - **Helpers for the usual jobs:** set the name servers to an exact list (missing host objects are created), transfer lock on or off, contacts by role, get or reset the auth code, create missing hosts, set a host's addresses, health check with timings.
-- **Extensions the registry offers:** DNSSEC (secDNS-1.1), grace period restore (rgp-1.0), fees and premium prices (fee-0.7). The login asks only for the extensions the registry's greeting offers.
+- **Extensions the registry offers:** DNSSEC (secDNS-1.1), grace period restore (rgp-1.0), fees and premium prices (fee-0.7), internationalised names (idn-1.0). The login asks only for the extensions the registry's greeting offers.
+- **Internationalised names under .in:** pass `हिंदी.in` or its A-label; results carry both forms (`name` and `uname`).
 - **Safe by default:** the registry's certificate is always verified (the registry's server CAs are bundled), TLS 1.2 or later, mutual TLS with your client certificate, every answer's clTRID checked (a wrong or missing one ends the session), a broken session closed without sending anything more, XML built with escaping and read with DOCTYPE and entities refused, passwords and auth codes masked in logs and errors.
 - **Catches mistakes before they cost a session:** expired or not-yet-valid certificate, key that does not match, chain in the wrong order, CSR given as certificate, password over 16 characters, non-ASCII postal address, invalid phone format, impossible dates, out-of-range periods.
 - **Small:** zero runtime dependencies (only `node:` built-ins), ESM and CommonJS builds with TypeScript types, `sideEffects: false`, nothing runs or reads a file at import, works inside bundlers (Next.js route handlers and server actions).
@@ -246,6 +247,14 @@ await client.domain.update('example.in', {
 await client.domain.delete('example.in');
 ```
 
+Internationalised names (IDN) under `.in`: pass the Unicode form or the A-label. The library converts it with Node's built-in `domainToASCII`, sends the A-label, and returns both forms: `name` (A-label) and `uname` (Unicode). A create needs `idnTable`, the IDN table identifier the registry gives you for the script or language; it goes out in the registry's idn-1.0 extension.
+
+```js
+const idn = await client.domain.create({ name: 'हिंदी.in', idnTable: 'hi', registrant: 'EX_C1', contacts: { admin: 'EX_C1', tech: 'EX_C1', billing: 'EX_C1' } });
+console.log(idn.name, idn.uname); // 'xn--i1b6e8byah.in' 'हिंदी.in'
+(await client.domain.info('xn--i1b6e8byah.in')).idnTable; // 'hi'
+```
+
 Transfers:
 
 ```js
@@ -415,6 +424,8 @@ try {
 
 **EPP 2306 on renew.** `curExpDate` must be the domain's current expiry day. Read it with `domain.info()` and pass `info.date.exDate`.
 
+**EPP 2308 "domain creation request references a nonexistent IDN table".** The `idnTable` is not one the registry knows. Use the IDN table identifier the registry publishes for the name's script or language.
+
 **EPP 2001 "Command syntax error".** The registry validates every command against the EPP schemas. This library's commands are tested against them; if you see 2001, please open an issue with the masked request from the logger.
 
 ## Security notes
@@ -479,7 +490,7 @@ The registry ends a session after 30 seconds without a command. Call `hello()` e
 
 ### Does it support internationalised (IDN) domains or .भारत?
 
-Not yet. Names must be ASCII and end in `.in`; an IDN under `.in` can be sent in its A-label form (`xn--…`), but the library does not send the registry's IDN extension, and `.भारत` names are refused.
+Yes for internationalised names under `.in`, no for `.भारत`. Pass `हिंदी.in` or its A-label (`xn--i1b6e8byah.in`); the library converts and checks it, sends the registry's IDN extension (idn-1.0) with the `idnTable` you give on create, and returns both forms (`name` and `uname`). The registry's EPP guide documents `.in` names only, not `.भारत` or other IDN top-level domains, so the library refuses names outside `.in`.
 
 ### Can I use it from PHP or WHMCS?
 
@@ -489,7 +500,7 @@ Yes, through the sibling projects: [nixi-epp-php](https://github.com/allswebtech
 
 - [allswebtech/nixi-epp-php](https://github.com/allswebtech/nixi-epp-php): the same library for PHP 8.1+ (`composer require allsweb/nixi-epp`).
 - [allswebtech/inregistry-registrars-whmcs-module](https://github.com/allswebtech/inregistry-registrars-whmcs-module): .IN Registry registrar module for WHMCS.
-- RFCs: [5730](https://www.rfc-editor.org/rfc/rfc5730) (EPP), [5731](https://www.rfc-editor.org/rfc/rfc5731) (domains), [5732](https://www.rfc-editor.org/rfc/rfc5732) (hosts), [5733](https://www.rfc-editor.org/rfc/rfc5733) (contacts), [5734](https://www.rfc-editor.org/rfc/rfc5734) (TCP transport), [3915](https://www.rfc-editor.org/rfc/rfc3915) (grace period), [5910](https://www.rfc-editor.org/rfc/rfc5910) (DNSSEC), [draft-brown-epp-fees-04](https://datatracker.ietf.org/doc/html/draft-brown-epp-fees-04) (fee-0.7).
+- RFCs: [5730](https://www.rfc-editor.org/rfc/rfc5730) (EPP), [5731](https://www.rfc-editor.org/rfc/rfc5731) (domains), [5732](https://www.rfc-editor.org/rfc/rfc5732) (hosts), [5733](https://www.rfc-editor.org/rfc/rfc5733) (contacts), [5734](https://www.rfc-editor.org/rfc/rfc5734) (TCP transport), [3915](https://www.rfc-editor.org/rfc/rfc3915) (grace period), [5910](https://www.rfc-editor.org/rfc/rfc5910) (DNSSEC), [draft-brown-epp-fees-04](https://datatracker.ietf.org/doc/html/draft-brown-epp-fees-04) (fee-0.7), [draft-ietf-eppext-idnmap-02](https://datatracker.ietf.org/doc/html/draft-ietf-eppext-idnmap-02) (idn-1.0).
 
 ## Contributing
 

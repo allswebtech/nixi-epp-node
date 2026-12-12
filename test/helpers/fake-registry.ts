@@ -17,7 +17,9 @@ export const CLIENT_ID = 'example_in';
 export const PASSWORD = 'Ex4mple-Pass!';
 export const OTHER_REGISTRAR = 'other_in';
 
-export const DEFAULT_EXT = [NS.secDNS, NS.rgp, 'urn:ietf:params:xml:ns:idn-1.0', NS.fee, 'urn:ietf:params:xml:ns:launch-1.0'];
+export const DEFAULT_EXT = [NS.secDNS, NS.rgp, NS.idn, NS.fee, 'urn:ietf:params:xml:ns:launch-1.0'];
+/** IDN tables the fake knows (a real registry publishes its own list). */
+export const IDN_TABLES = new Set(['hi', 'bn']);
 export const DEFAULT_OBJ = [NS.domain, NS.contact, NS.host];
 
 export type Step =
@@ -50,6 +52,7 @@ interface Domain {
   upDate: Date | null;
   ds: Array<{ keyTag: string; alg: string; digestType: string; digest: string }>;
   transfer: { status: string; reID: string; reDate: Date; acID: string; acDate: Date } | null;
+  idn: { table: string; uname: string } | null;
 }
 
 interface Contact {
@@ -242,6 +245,7 @@ export class FakeRegistry {
       upDate: null,
       ds: [],
       transfer: null,
+      idn: null,
       ...over,
     };
     this.domains.set(name, d);
@@ -433,6 +437,7 @@ export class FakeRegistry {
         if (d.ds.length && s.ext.has(NS.secDNS)) {
           extOut += `<secDNS:infData xmlns:secDNS="${NS.secDNS}">${d.ds.map((r) => `<secDNS:dsData><secDNS:keyTag>${r.keyTag}</secDNS:keyTag><secDNS:alg>${r.alg}</secDNS:alg><secDNS:digestType>${r.digestType}</secDNS:digestType><secDNS:digest>${r.digest}</secDNS:digest></secDNS:dsData>`).join('')}</secDNS:infData>`;
         }
+        if (d.idn && s.ext.has(NS.idn)) extOut += `<idn:data xmlns:idn="${NS.idn}"><idn:table>${esc(d.idn.table)}</idn:table><idn:uname>${esc(d.idn.uname)}</idn:uname></idn:data>`;
         if (d.rgp.length && s.ext.has(NS.rgp)) extOut += `<rgp:infData xmlns:rgp="${NS.rgp}">${d.rgp.map((x) => `<rgp:rgpStatus s="${x}"/>`).join('')}</rgp:infData>`;
         return this.response(1000, clTRID, body, extOut);
       }
@@ -447,6 +452,12 @@ export class FakeRegistry {
         for (const c of contacts) if (!this.contacts.has(c.id)) throw new Refusal(2303, `contact object not found using ${c.id}`);
         const ns = children(child(obj, NS.domain, 'ns'), NS.domain, 'hostObj').map((h) => h.text.trim());
         for (const h of ns) if (!this.hosts.has(h)) throw new Refusal(2308, 'host association mapping references a nonexistent host name');
+        const idnData = child(ext, NS.idn, 'data');
+        if (n.split('.').some((l) => l.startsWith('xn--'))) {
+          // draft-ietf-eppext-idnmap §3.2.1: an IDN create MUST carry <idn:data>.
+          if (!idnData) throw new Refusal(2003, 'IDN table is required for an internationalised name');
+          if (!IDN_TABLES.has(textOf(idnData, NS.idn, 'table') ?? '')) throw new Refusal(2308, 'domain creation request references a nonexistent IDN table');
+        }
         const premium = this.premium.get(n);
         const fc = fee('create');
         if (premium) {
@@ -464,6 +475,7 @@ export class FakeRegistry {
           crDate: now,
           exDate: addYears(now, years),
           statuses: n.startsWith('pending-') ? ['pendingCreate'] : ['ok'],
+          idn: idnData ? { table: textOf(idnData, NS.idn, 'table') ?? '', uname: textOf(idnData, NS.idn, 'uname') ?? '' } : null,
           ds: children(child(ext, NS.secDNS, 'create'), NS.secDNS, 'dsData').map((r) => ({
             keyTag: textOf(r, NS.secDNS, 'keyTag') ?? '',
             alg: textOf(r, NS.secDNS, 'alg') ?? '',

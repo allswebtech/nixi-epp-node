@@ -284,6 +284,40 @@ describe('domains', () => {
     assert.deepEqual((await client.domain.info('restore-me.in')).rgpStatuses, []);
   });
 
+  it('IDN: Unicode input, the idn extension with table and U-label on create, U-label in results', async () => {
+    const from = fake.received.length;
+    const r = await client.domain.create({ name: 'हिंदी.in', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} });
+    assert.equal(r.name, 'xn--i1b6e8byah.in');
+    assert.equal(r.uname, 'हिंदी.in');
+    const sent = fake.received.slice(from).find((x) => x.includes('<domain:create'))!;
+    assert.match(sent, /<domain:name>xn--i1b6e8byah\.in<\/domain:name>/);
+    assert.match(sent, /<idn:data xmlns:idn="urn:ietf:params:xml:ns:idn-1\.0"><idn:table>hi<\/idn:table><idn:uname>हिंदी\.in<\/idn:uname><\/idn:data>/);
+    const info = await client.domain.info('हिंदी.in');
+    assert.equal(info.name, 'xn--i1b6e8byah.in');
+    assert.equal(info.uname, 'हिंदी.in');
+    assert.equal(info.idnTable, 'hi');
+    const check = await client.domain.check(['हिंदी.in', 'example-free.in']);
+    assert.deepEqual(
+      check.domains.map((d) => [d.name, d.uname, d.available]),
+      [
+        ['xn--i1b6e8byah.in', 'हिंदी.in', false],
+        ['example-free.in', 'example-free.in', true],
+      ],
+    );
+    assert.equal((await client.domain.renew('हिंदी.in', info.date.exDate!, 1)).uname, 'हिंदी.in');
+  });
+
+  it('IDN: a create without idnTable, or idnTable on an ASCII name, is refused before sending', async () => {
+    const before = fake.received.length;
+    await assert.rejects(client.domain.create({ name: 'বাংলা.in', registrant: 'EX_REG1', contacts: {} }), /needs idnTable/);
+    await assert.rejects(client.domain.create({ name: 'ascii-only.in', idnTable: 'hi', registrant: 'EX_REG1', contacts: {} }), /only for an internationalised name/);
+    assert.equal(fake.received.length, before);
+  });
+
+  it('IDN: a table the registry does not know is its 2308 (guide #31121)', async () => {
+    await assert.rejects(client.domain.create({ name: 'বাংলা.in', idnTable: 'xx', registrant: 'EX_REG1', contacts: {} }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2308 && /nonexistent IDN table/.test(e.message));
+  });
+
   it('a reserved name is refused with the policy', async () => {
     await assert.rejects(client.domain.create({ name: 'reserved.in', registrant: 'EX_REG1', contacts: {} }), (e: unknown) => isNixiEppError(e) && e.eppCode === 2308 && /Reserved/.test(e.message));
   });

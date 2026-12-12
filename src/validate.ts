@@ -3,6 +3,7 @@
  * so a mistake costs no registry session and no registry error code.
  */
 import { isIP } from 'node:net';
+import { domainToASCII, domainToUnicode } from 'node:url';
 
 import { invalid } from './errors.js';
 import type { ContactData, DsData, FeeAgreement, FeeCommand, RestoreReport } from './types.js';
@@ -21,24 +22,55 @@ function str(v: unknown, field: string): string {
 
 function hostLike(value: unknown, field: string): string {
   const raw = str(value, field);
-  const h = raw.trim().toLowerCase().replace(/\.$/, '');
-  if (/[^\x00-\x7F]/.test(h)) throw invalid(`${field} "${raw.slice(0, 80)}" has non-ASCII characters: send the A-label (xn--…) form of an internationalized name`);
+  let h = raw.trim().replace(/\.$/, '');
+  const shown = raw.slice(0, 80);
+  if (/[^\x00-\x7F]/.test(h)) {
+    // An internationalised name: UTS #46 mapping and Punycode by the WHATWG URL rules (node:url).
+    const ascii = domainToASCII(h);
+    if (!ascii) throw invalid(`${field} "${shown}" is not a valid internationalised domain name`);
+    h = ascii;
+  }
+  h = h.toLowerCase();
   if (!h || h.length > 253) throw invalid(`${field} must be 1 to 253 characters`);
   const labels = h.split('.');
   for (const l of labels) {
-    if (!LABEL.test(l)) throw invalid(`${field} "${raw.slice(0, 80)}" is not a valid name (letters, digits and hyphens, 1–63 per label, no hyphen at either end)`);
-    if (l.length >= 4 && l[2] === '-' && l[3] === '-' && !l.startsWith('xn--')) {
-      throw invalid(`${field} "${raw.slice(0, 80)}" has "--" in positions 3 and 4, which only an "xn--" label may have`);
+    if (!LABEL.test(l)) throw invalid(`${field} "${shown}" is not a valid name (letters, digits and hyphens, 1–63 per label, no hyphen at either end)`);
+    if (l.startsWith('xn--')) {
+      const u = domainToUnicode(l);
+      if (!u || u === l) throw invalid(`${field} "${shown}" has "${l}", which is not a valid A-label (Punycode)`);
+      const cp = [...u];
+      // Registry guide, message #10071: "--" in positions 3 and 4 of a U-label (RFC 5890 §2.3.1).
+      if (cp[2] === '-' && cp[3] === '-') throw invalid(`${field} "${shown}" has "--" in positions 3 and 4 of a label, which the registry refuses (guide message #10071)`);
+    } else if (l.length >= 4 && l[2] === '-' && l[3] === '-') {
+      throw invalid(`${field} "${shown}" has "--" in positions 3 and 4, which only an "xn--" label may have`);
     }
   }
-  if (labels.length < 2) throw invalid(`${field} "${raw.slice(0, 80)}" needs at least two labels`);
-  if (/^[0-9]+$/.test(labels[labels.length - 1]!)) throw invalid(`${field} "${raw.slice(0, 80)}" ends in a numeric label`);
+  if (labels.length < 2) throw invalid(`${field} "${shown}" needs at least two labels`);
+  if (/^[0-9]+$/.test(labels[labels.length - 1]!)) throw invalid(`${field} "${shown}" ends in a numeric label`);
   return h;
 }
 
+/** True when a (validated, A-label) name holds an internationalised label. */
+export function isIdn(name: string): boolean {
+  return name.split('.').some((l) => l.startsWith('xn--'));
+}
+
+/** The Unicode form (U-labels, NFC) of a validated name; the name itself when it is plain ASCII. */
+export function toUnicode(name: string): string {
+  return isIdn(name) ? domainToUnicode(name) || name : name;
+}
+
+/** An IDN table identifier as the registry names it (idn-1.0 `<idn:table>`), e.g. `hi`. */
+export function idnTable(value: unknown, field = 'idnTable'): string {
+  const v = typeof value === 'string' ? value : '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)) throw invalid(`${field} must be the IDN table identifier the registry gave you, e.g. "hi" (letters, digits, ".", "_" or "-")`);
+  return v;
+}
+
 /**
- * A .IN domain name: `example.in` or `example.co.in` (any second-level zone the registry runs).
- * Lower-cased, trailing dot removed.
+ * A .IN domain name: `example.in` or `example.co.in` (any second-level zone the registry runs), in
+ * ASCII or Unicode. Returned as its A-label form, lower-cased, trailing dot removed. IDN TLDs such
+ * as .भारत are refused: the registry's EPP guide documents .in zones only.
  */
 export function domainName(value: unknown, field = 'domain name'): string {
   const h = hostLike(value, field);

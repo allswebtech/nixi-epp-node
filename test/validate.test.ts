@@ -41,8 +41,33 @@ describe('domain names', () => {
     refused(() => v.domainName('ab--cd.in'), /positions 3 and 4/);
   });
 
-  it('asks for the A-label of an internationalised name', () => {
-    refused(() => v.domainName('भारत.in'), /A-label/);
+  it('converts an internationalised name to its A-label (node:url domainToASCII)', () => {
+    assert.equal(v.domainName('हिंदी.in'), 'xn--i1b6e8byah.in');
+    assert.equal(v.domainName('Bücher.CO.in'), 'xn--bcher-kva.co.in');
+    assert.equal(v.domainName('xn--bcher-kva.in'), 'xn--bcher-kva.in');
+    assert.equal(v.toUnicode('xn--i1b6e8byah.in'), 'हिंदी.in');
+    assert.equal(v.toUnicode('example.in'), 'example.in');
+    assert.equal(v.isIdn('xn--i1b6e8byah.in'), true);
+    assert.equal(v.isIdn('example.co.in'), false);
+  });
+
+  it('refuses an A-label that is not valid punycode', () => {
+    refused(() => v.domainName('xn--zz.in'), /not a valid A-label/);
+  });
+
+  it('refuses "--" in positions 3 and 4 of a U-label (guide #10071)', () => {
+    refused(() => v.domainName('हि--दी.in'), /positions 3 and 4/);
+  });
+
+  it('refuses IDN TLDs such as .भारत (the registry guide documents .in zones only)', () => {
+    refused(() => v.domainName('example.भारत'), /not a \.in name/);
+    refused(() => v.domainName('example.xn--h2brj9c'), /not a \.in name/);
+  });
+
+  it('IDN table identifiers are tokens', () => {
+    assert.equal(v.idnTable('hi'), 'hi');
+    refused(() => v.idnTable(''), /idnTable/);
+    refused(() => v.idnTable('has space'), /idnTable/);
   });
 
   it('refuses non-strings', () => {

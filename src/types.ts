@@ -167,7 +167,10 @@ export interface FeeCharged {
 }
 
 export interface DomainCheckItem {
+  /** A-label form (what the registry stores). */
   name: string;
+  /** Unicode form (U-labels); equal to `name` for an ASCII name. */
+  uname: string;
   available: boolean;
   /** The registry's reason when not available. */
   reason: string | null;
@@ -189,6 +192,9 @@ export interface DomainDates {
 
 export interface DomainInfo extends ResultMeta {
   name: string;
+  uname: string;
+  /** IDN table of an internationalised name (idn-1.0), when the registry returns it. */
+  idnTable: string | null;
   roid: string | null;
   statuses: string[];
   /** RGP states such as `redemptionPeriod`, `autoRenewPeriod`. */
@@ -230,10 +236,16 @@ export interface DomainCreateInput {
   dsData?: DsData[];
   /** For a premium or otherwise non-standard price. */
   fee?: FeeAgreement;
+  /**
+   * IDN table identifier (idn-1.0 `<idn:table>`) the registry assigned for the name's script or
+   * language, e.g. "hi". Required for an internationalised name, refused for an ASCII one.
+   */
+  idnTable?: string;
 }
 
 export interface DomainCreateResult extends ResultMeta {
   name: string;
+  uname: string;
   crDate: string | null;
   exDate: string | null;
   date: { crDate: string | null; exDate: string | null };
@@ -246,6 +258,7 @@ export interface DomainCreateResult extends ResultMeta {
 
 export interface DomainRenewResult extends ResultMeta {
   name: string;
+  uname: string;
   exDate: string | null;
   date: { exDate: string | null };
   pending: boolean;
@@ -274,11 +287,13 @@ export interface DomainUpdate {
 
 export interface DomainActionResult extends ResultMeta {
   name: string;
+  uname: string;
   pending: boolean;
 }
 
 export interface TransferResult extends ResultMeta {
   name: string;
+  uname: string;
   /** pending, clientApproved, clientCancelled, clientRejected, serverApproved, serverCancelled */
   trStatus: string | null;
   reID: string | null;
@@ -293,6 +308,7 @@ export interface TransferResult extends ResultMeta {
 
 export interface RestoreResult extends ResultMeta {
   name: string;
+  uname: string;
   rgpStatuses: string[];
   pending: boolean;
   fee: FeeCharged | null;
@@ -314,6 +330,7 @@ export interface RestoreReport {
 
 export interface SetNameserversResult extends ResultMeta {
   name: string;
+  uname: string;
   added: string[];
   removed: string[];
   hostsCreated: string[];
@@ -321,6 +338,7 @@ export interface SetNameserversResult extends ResultMeta {
 
 export interface SetLockResult extends ResultMeta {
   name: string;
+  uname: string;
   locked: boolean;
   changed: boolean;
 }
@@ -334,17 +352,20 @@ export interface SetContactsInput {
 
 export interface SetContactsResult extends ResultMeta {
   name: string;
+  uname: string;
   /** Roles that changed: registrant, admin, tech, billing. */
   changed: string[];
 }
 
 export interface AuthCodeResetResult extends ResultMeta {
   name: string;
+  uname: string;
   authInfo: string;
 }
 
 export interface AuthCodeResult extends ResultMeta {
   name: string;
+  uname: string;
   authInfo: string | null;
   sponsored: boolean;
 }

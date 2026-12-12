@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 Planned as 1.0.0, the first release.
 
+### Added
+
+- Internationalised names under `.in`: Unicode input converted with `node:url` `domainToASCII`, the idn-1.0 extension on create (`idnTable`), `uname` (Unicode form) in every domain result and `idnTable` in `domain.info`. Names outside `.in`, such as `.भारत`, are refused: the registry's guide documents `.in` names only.
+
 ### Changed
 
 - An answer without a clTRID now ends the session like a wrong one: the library always sends a clTRID, and every answer in the registry's guide echoes it.
