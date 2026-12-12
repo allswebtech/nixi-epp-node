@@ -515,12 +515,16 @@ export class NixiEppClient {
       return new NixiEppError('command', `${base}. The registry allows at most 10 sessions per registrar: close idle sessions or reuse one client.`, details);
     }
     if (command === 'domain:renew' && (code === 2004 || code === 2306)) {
-      // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 "Parameter value range error" with no reason.
+      // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 "Parameter value range error",
+      // reason "cannot renew <name> - incorrect expiry date: <expiry> vs <curExpDate> 00:00:00".
       return new NixiEppError(
         'command',
         `${command}: ${base}. The registry answers this when curExpDate is not the current expiry day (read it with domain.info(name).date.exDate), or when the new expiry would be more than 10 years away.`,
         details,
       );
+    }
+    if (command === 'domain:create' && code === 2004 && reasons.some((r) => /idn table .* invalid for this tld/i.test(r))) {
+      return new NixiEppError('command', `${command}: ${base}. The registry does not take this IDN table for this TLD (on OT&E, .in refused table "hi"): create without idnTable, or use a table the registry lists for the TLD.`, details);
     }
     return new NixiEppError('command', `${command}: ${base}`, details);
   }

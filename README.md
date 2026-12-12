@@ -39,7 +39,7 @@ A PHP library with the same API exists too: [allswebtech/nixi-epp-php](https://g
 - **Extensions the registry offers:** DNSSEC (secDNS-1.1), grace period restore (rgp-1.0), fees and premium prices (fee-0.7), internationalised names (idn-1.0). The login asks only for the extensions the registry's greeting offers.
 - **Internationalised names under .in:** pass `हिंदी.in` or its A-label; results carry both forms (`name` and `uname`).
 - **Safe by default:** the registry's certificate is always verified (the registry's server CAs are bundled), TLS 1.2 or later, mutual TLS with your client certificate, every answer must echo the clTRID of its command (a wrong or missing one ends the session, and nothing of that answer is reported as the command's), a broken session closed without sending anything more, XML built with escaping and read with DOCTYPE, entities and unbound namespace prefixes refused, passwords and auth codes masked in logs and errors in every XML spelling.
-- **Catches mistakes before they cost a session:** expired or not-yet-valid certificate, key that does not match, chain in the wrong order, CSR given as certificate, password over 16 characters, non-ASCII postal address, invalid phone format, impossible dates, out-of-range periods.
+- **Catches mistakes before they cost a session:** expired or not-yet-valid certificate, key that does not match, chain in the wrong order, CSR given as certificate, password over 16 characters, non-ASCII postal address, invalid phone format, impossible dates, out-of-range periods, a private or documentation glue address, an in-zone host without glue.
 - **Small:** zero runtime dependencies (only `node:` built-ins), ESM and CommonJS builds with TypeScript types, `sideEffects: false`, nothing runs or reads a file at import, works inside bundlers (Next.js route handlers and server actions).
 - **One session, many commands:** connect once and send as many commands as you like; calls made at the same time are queued, because EPP answers one command at a time. `withSession()` batches and `health()` that run at the same time share the session, and the last one to finish closes it. For work in parallel, use one client per session (the registry allows 10 per registrar).
 
@@ -189,7 +189,7 @@ const client = new NixiEppClient({
   timeouts: { connect: 10, read: 30 },     // SECONDS: connect + TLS + greeting, and each command
   logger: (event) => {},                   // masked XML and timings
   clTRIDPrefix: 'EXAMPLE',                 // start of every client transaction id
-  contactIdPrefix: 'EX',                   // start of generated contact ids
+  contactIdPrefix: 'EX',                   // start of generated contact ids (generated in lower case, as the registry stores them)
   // caFile, host, port: overrides for tests or a proxy; a host override needs caFile.
 });
 ```
@@ -206,7 +206,7 @@ The constructor only checks the options; it reads no file and opens no connectio
 | `await client.health()` | Greeting plus `connectMs`, `loginMs`, `helloMs`, `totalMs`. Uses the open session like a `withSession()` batch; opens and closes one if none is open. |
 | `client.connected`, `client.greeting`, `client.extensions` | State of the current session. |
 
-The registry ends a session after 30 seconds without a command. Keep a long-lived session open with `hello()` every 20 seconds, or use `withSession()` for each batch of work. The registry allows at most 10 sessions per registrar at the same time.
+The registry ends a session after 30 seconds without a command (measured on OT&E: 30.1 s). Keep a long-lived session open with `hello()` every 20 seconds, or use `withSession()` for each batch of work. The registry allows at most 10 sessions per registrar at the same time.
 
 Every command result carries `code` (the EPP result code), `message`, `clTRID` (the id this library sent, which the answer must echo) and `svTRID` (the registry's id). Dates are ISO 8601 UTC strings, and `date` holds the same dates as `YYYY-MM-DD`.
 
@@ -218,7 +218,8 @@ const { domains } = await client.domain.check(['example.in', 'example.co.in']);
 
 // With prices (fee-0.7): command create, renew, transfer or restore.
 const priced = await client.domain.check(['premium-example.in'], { fee: { command: 'create', years: 1 } });
-console.log(priced.domains[0].fee); // { currency: 'USD', command: 'create', years: 1, fees: [...], total: '2000.00', class: 'premium' }
+console.log(priced.domains[0].fee); // { currency: 'INR', command: 'create', years: 1, fees: [...], total: '2000', class: 'premium' }
+// On OT&E a standard name answered 500 INR a year for create, renew and transfer, and 1500 INR for a restore (class 'standard').
 
 // Details. Only the sponsoring registrar gets authInfo; pass { authInfo } to read a domain you are transferring in.
 const info = await client.domain.info('example.in');
@@ -237,7 +238,7 @@ const created = await client.domain.create({
   nameservers: ['ns1.example.net', 'ns2.example.net'],
   // authInfo: generated with generateAuthCode() when omitted; returned as created.authInfo
   // dsData: [{ keyTag: 12345, alg: 13, digestType: 2, digest: '…64 hex…' }],
-  // fee: { amount: '2000.00', currency: 'USD' }, // for a premium price, from check(…, { fee })
+  // fee: { amount: '2000', currency: 'INR' }, // for a premium price, from check(…, { fee })
 });
 
 // Renew: pass the current expiry day. A repeated call with the old day is refused, so it can never renew twice.
@@ -253,12 +254,12 @@ await client.domain.update('example.in', {
 await client.domain.delete('example.in');
 ```
 
-Internationalised names (IDN) under `.in`: pass the Unicode form or the A-label. The library converts it with Node's built-in `domainToASCII`, sends the A-label, and returns both forms: `name` (A-label) and `uname` (Unicode). A create needs `idnTable`, the IDN table identifier the registry gives you for the script or language; it goes out in the registry's idn-1.0 extension.
+Internationalised names (IDN), under `.in` and under `.भारत`: pass the Unicode form or the A-label. The library converts it with Node's built-in `domainToASCII`, sends the A-label, and returns both forms: `name` (A-label) and `uname` (Unicode). `uname` is always computed from the A-label, because the registry echoes U-labels garbled. With `idnTable`, a create also sends the registry's idn-1.0 extension (the table and the U-label); without it, no extension is sent. What the registry takes differs by TLD, as [measured on OT&E](#does-it-support-internationalised-idn-domains-and-भारत).
 
 ```js
-const idn = await client.domain.create({ name: 'हिंदी.in', idnTable: 'hi', registrant: 'EX_C1', contacts: { admin: 'EX_C1', tech: 'EX_C1', billing: 'EX_C1' } });
-console.log(idn.name, idn.uname); // 'xn--i1b6e8byah.in' 'हिंदी.in'
-(await client.domain.info('xn--i1b6e8byah.in')).idnTable; // 'hi'
+const idn = await client.domain.create({ name: 'परीक्षा.भारत', idnTable: 'hi', registrant: 'ex_c1', contacts: { admin: 'ex_c1', tech: 'ex_c1', billing: 'ex_c1' } });
+console.log(idn.name, idn.uname); // 'xn--11b5bs3a9aj6g.xn--h2brj9c' 'परीक्षा.भारत'
+(await client.domain.info('परीक्षा.भारत')).idnTable; // 'hi'
 ```
 
 Transfers:
@@ -327,13 +328,15 @@ await client.contact.delete('EX_C1');
 
 ### Hosts (name servers)
 
+A host inside `.in` or `.भारत` (an in-zone host, such as `ns1.example.in` for your `example.in`) needs at least one address, its glue: the registry refuses it without one (2308 "host … requires glue", measured on OT&E), and so does the library, before sending. A host outside them (`ns1.example.net`) takes no addresses. Addresses must be public unicast IPv4 or IPv6: the library refuses private, loopback, link-local, multicast, documentation (RFC 5737, RFC 3849), benchmarking, reserved and unspecified addresses, as the registry does (2306 "address 192.0.2.53 forbidden by rule for 192.0.2.0/24, Reserved for TEST-NET-1 RFC5737"). In the lines below, `ipv4`, `ipv6` and `ipv4b` stand for your name servers' public addresses.
+
 ```js
 await client.host.check(['ns1.example.in']);
-await client.host.create('ns1.example.in', ['203.0.113.10', '2001:db8::10']); // addresses only for hosts inside your .in domain
-await client.host.create('ns1.example.net');                                  // a host outside .in: no addresses
+await client.host.create('ns1.example.in', [ipv4, ipv6]);                    // in-zone: glue required
+await client.host.create('ns1.example.net');                                  // outside .in: no addresses
 await client.host.info('ns1.example.in');
-await client.host.update('ns1.example.in', { add: { addrs: ['203.0.113.11'] }, rem: { addrs: ['203.0.113.10'] } });
-await client.host.setAddresses('ns1.example.in', ['203.0.113.11']);           // exact list: { added, removed }
+await client.host.update('ns1.example.in', { add: { addrs: [ipv4b] }, rem: { addrs: [ipv4] } });
+await client.host.setAddresses('ns1.example.in', [ipv4b]);                    // exact list: { added, removed }
 await client.host.ensure(['ns1.example.net', 'ns2.example.net']);            // creates the missing ones: { created, existing }; one created meanwhile by another worker counts as existing
 await client.host.delete('ns1.example.in');
 ```
@@ -443,9 +446,19 @@ async function register(client, input) {
 
 **EPP 2005 "string contains non-ASCII characters".** The international postal address takes printable ASCII only. The library refuses such contact data before sending and names the field; transliterate it (for example `Café` to `Cafe`).
 
-**EPP 2004 "Parameter value range error" on renew.** `curExpDate` must be the domain's current expiry day; the registry answers a stale one with 2004 and no reason (measured on OT&E), and so does a renew that would end more than 10 years away. Read the day with `domain.info()` and pass `info.date.exDate`. This refusal is what makes a repeated renew safe: it can never add a second year by mistake.
+**EPP 2004 "Parameter value range error" on renew.** `curExpDate` must be the domain's current expiry day; the registry answers a stale one with 2004 and the reason "cannot renew example.in - incorrect expiry date: 2028-12-12 08:34:03.790153 vs 2027-12-12 00:00:00" (measured on OT&E), and a renew that would end more than 10 years away is refused too. Read the day with `domain.info()` and pass `info.date.exDate`. This refusal is what makes a repeated renew safe: it can never add a second year by mistake.
 
 **EPP 2308 "domain creation request references a nonexistent IDN table".** The `idnTable` is not one the registry knows. Use the IDN table identifier the registry publishes for the name's script or language.
+
+**EPP 2004 "idn table hin_deva invalid for this tld".** The registry knows the table but not for this TLD: on OT&E, `.in` refused table `hi` (which the registry calls `hin_deva`), while `.भारत` took it. See [the IDN FAQ](#does-it-support-internationalised-idn-domains-and-भारत). "invalid idn … for table hin_deva" means a character of the label is not in the table, for example Devanagari digits.
+
+**EPP 2306 "address … forbidden by rule for 192.0.2.0/24".** The address is a documentation or other special-use address. The library refuses these before sending (`validation`); use the name server's public address.
+
+**EPP 2308 "host ns1.example.in requires glue".** A host inside `.in` or `.भारत` needs at least one address. Create it with `client.host.create(name, [ipv4, ipv6])` before you use it as a name server; `setNameservers()` refuses such a missing host before it sends anything.
+
+**EPP 2302 "#31016 - domain - host association already exists".** The name server is already on the domain. `setNameservers()` sends only what differs, so it never causes this.
+
+**Contact ids come back in lower case.** The registry stores contact ids in lower case (a create of `EX_ABC` answers `ex_abc`). Use the id from the create result; `generateContactId()` and the ids this library generates are lower case already.
 
 **EPP 2001 "Command syntax error".** The registry validates every command against the EPP schemas. This library's commands are tested against them; if you see 2001, please open an issue with the masked request from the logger.
 
@@ -464,10 +477,10 @@ One client keeps one session: log in once, then send as many commands as you nee
 
 | Measure | Result |
 |---|---|
-| Package (`npm pack`) | 99.6 kB tarball, 326 kB unpacked, 22 files, no dependencies |
-| Cold `require()` / `import()` in a fresh process | 4.6 ms / 6.0 ms |
+| Package (`npm pack`) | 103.7 kB tarball, 338 kB unpacked, 22 files, no dependencies |
+| Cold `require()` / `import()` in a fresh process | 4.7 ms / 6.3 ms |
 | Connect + TLS + greeting + login (local) | 15 ms |
-| 1,000 `domain:check` commands on one session | median 0.082 ms, p95 0.154 ms, p99 0.235 ms per command (10,500 commands/s) |
+| 1,000 `domain:check` commands on one session | median 0.083 ms, p95 0.174 ms, p99 0.249 ms per command (10,000 commands/s) |
 
 These numbers are the library's own overhead. Against the real registry, the network round trip and the registry's rate limiting decide the speed.
 
@@ -506,8 +519,9 @@ node test/ote/run.mjs        # or, in a full checkout: npm run test:ote
 | `NIXI_OTE_OUT` | `./ote-report-<time>` | Folder for the report. |
 | `NIXI_OTE_ONLY` | all | Comma list of scenario ids, e.g. `S07,S08`. What a scenario needs (contacts, a domain) is created for it. |
 | `NIXI_OTE_ALLOW_PASSWORD_CHANGE` | off | `1` runs S15, which changes account A's password and back. |
-| `NIXI_OTE_IDN_TABLE` | `hi` | IDN table id for the S13 create; use the one the registry lists for your script. |
-| `NIXI_OTE_IDLE_SECONDS` | `45` | How long S14 waits for the registry to close an idle session (the guide says 30 s). |
+| `NIXI_OTE_GLUE_IPV4`, `NIXI_OTE_GLUE_IPV6` | (unset: S05 is skipped) | Public addresses for the in-zone host of S05. The registry refuses documentation and other special-use addresses, and an in-zone host without glue. |
+| `NIXI_OTE_IDN_TABLE` | `hi` | IDN table id for the S13 creates (the registry calls `hi` hin_deva). |
+| `NIXI_OTE_IDLE_SECONDS` | `45` | How long S14 waits for the registry to close an idle session (the guide says 30 s; 30.1 s measured). |
 | `NIXI_OTE_TRANSFER_WAIT` | `0` | Seconds S08 waits for the registry to approve a transfer when A cannot approve it. |
 | `NIXI_OTE_READ_TIMEOUT` | `60` | Seconds per answer. |
 
@@ -519,7 +533,7 @@ node test/ote/run.mjs        # or, in a full checkout: npm run test:ote
 | S02 | Contact create, check, info, update (address, phone), delete of an unused one. |
 | S03 | Domain check: one free name, one taken, one invalid (refused by the library). |
 | S04 | Domain create (1 year, contacts, 2 name servers), info with and without authInfo; B reads it without, with a wrong and with the right authInfo; a `.co.in` without name servers. |
-| S05 | An in-zone host with IPv4 and IPv6, info, new addresses, used as a name server. |
+| S05 | An in-zone host with the glue addresses (`NIXI_OTE_GLUE_IPV4`, `NIXI_OTE_GLUE_IPV6`), info, the IPv4 address only, used as a name server. Skipped with a note when no glue address is set. |
 | S06 | Name servers to an exact set, transfer lock on and off, a contact change, a new auth code; each proven by an info. |
 | S07 | Renew 1 year with the right curExpDate, again with the old one (must be refused: this is what makes a repeated renew harmless), then 2 years. |
 | S08 | Transfer from A to B: a wrong auth code, a request, query, reject, request again, approve (or the registry's own approval), B's info, A's info after it left; B cancels a request on another domain. |
@@ -527,7 +541,7 @@ node test/ote/run.mjs        # or, in a full checkout: npm run test:ote
 | S10 | Delete inside add grace (purged at once?), delete after a renew, RGP restore and the report when needed. |
 | S11 | Fee checks for create, renew, transfer and restore, when fee-0.7 is offered. |
 | S12 | A DS record added, shown by info, removed. |
-| S13 | An IDN create (Devanagari) and its info. |
+| S13 | IDN, Devanagari letters only: `.in` with the table (refused on OT&E), a check and a create with the table on `.भारत` and its info, then `.in` (S13.4) and `.भारत` (S13.5) without the idn extension, recorded. |
 | S14 | A second and third session on A at the same time; an idle session closed by the registry (after how long). Never more than 4 sessions at once. |
 | S16 | One login of B with a wrong password (exactly one attempt). |
 | cleanup | Every domain, host and contact the run created, on both accounts. |
@@ -573,11 +587,18 @@ The registry allows at most 10 sessions per registrar at the same time. Reuse on
 
 ### Does it keep the session alive?
 
-The registry ends a session after 30 seconds without a command. Call `hello()` every 20 seconds in a long-running worker, or open a session per batch with `withSession()`. If the registry closed the session, the next command fails with a clear `protocol` error; call `close()` and `connect()` again.
+The registry ends a session after 30 seconds without a command (30.1 s measured on OT&E). Call `hello()` every 20 seconds in a long-running worker, or open a session per batch with `withSession()`. If the registry closed the session, the next command fails with a clear `protocol` error; call `close()` and `connect()` again.
 
-### Does it support internationalised (IDN) domains or .भारत?
+### Does it support internationalised (IDN) domains and .भारत?
 
-Yes for internationalised names under `.in`, no for `.भारत`. Pass `हिंदी.in` or its A-label (`xn--i1b6e8byah.in`); the library converts and checks it, sends the registry's IDN extension (idn-1.0) with the `idnTable` you give on create, and returns both forms (`name` and `uname`). The registry's EPP guide documents `.in` names only, not `.भारत` or other IDN top-level domains, so the library refuses names outside `.in`.
+Yes, for names under `.in` and under `.भारत` (A-label `xn--h2brj9c`). Pass the Unicode form (`परीक्षा.भारत`) or the A-label; the library converts and checks it, sends the idn-1.0 extension only when you give `idnTable`, and returns both forms (`name` and `uname`, the latter computed from the A-label). Other TLDs, including the other Indian IDN TLDs, are refused. What the registry takes, measured on OT&E on 12 Dec 2026:
+
+| TLD | Create with the idn extension (table `hi`) | Create without the extension |
+|---|---|---|
+| `.in` | Refused: 2004 "idn table hin_deva invalid for this tld" | Not measured yet (S13.4 of the [OT&E live suite](#ote-live-suite) records it) |
+| `.भारत` | Accepted for Devanagari letters; Devanagari digits in the label are refused ("invalid idn … for table hin_deva") | Not measured yet (S13.5) |
+
+The registry echoes U-labels garbled, so do not read the Unicode form from its answers: use `uname`.
 
 ### Can I use it from PHP or WHMCS?
 

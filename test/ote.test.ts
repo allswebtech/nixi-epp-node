@@ -86,19 +86,36 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
     rmSync(out, { recursive: true, force: true });
   });
 
+  const accountEnv = () => ({
+    NIXI_OTE_HOST: 'localhost',
+    NIXI_OTE_PORT: String(fake.port),
+    NIXI_OTE_CA: pki.serverCa.cert,
+    NIXI_OTE_A_CLIENT_ID: CLIENT_ID,
+    NIXI_OTE_A_PASSWORD: PASSWORD,
+    NIXI_OTE_A_CERT: pki.client.cert,
+    NIXI_OTE_A_KEY: pki.client.key,
+    NIXI_OTE_B_CLIENT_ID: B_ID,
+    NIXI_OTE_B_PASSWORD: B_PASSWORD,
+    NIXI_OTE_B_CERT: clientB.cert,
+    NIXI_OTE_B_KEY: clientB.key,
+  });
+
+  it('S05 is skipped with a note when no glue addresses are given', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'nixi-epp-ote-'));
+    try {
+      const r = await runSuite({ ...accountEnv(), NIXI_OTE_ONLY: 'S05', NIXI_OTE_OUT: dir });
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /S05 +skipped: set NIXI_OTE_GLUE_IPV4 and NIXI_OTE_GLUE_IPV6/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('runs S01 to S16 and the cleanup, all steps pass, secrets masked', { timeout: 120_000 }, async () => {
     const r = await runSuite({
-      NIXI_OTE_HOST: 'localhost',
-      NIXI_OTE_PORT: String(fake.port),
-      NIXI_OTE_CA: pki.serverCa.cert,
-      NIXI_OTE_A_CLIENT_ID: CLIENT_ID,
-      NIXI_OTE_A_PASSWORD: PASSWORD,
-      NIXI_OTE_A_CERT: pki.client.cert,
-      NIXI_OTE_A_KEY: pki.client.key,
-      NIXI_OTE_B_CLIENT_ID: B_ID,
-      NIXI_OTE_B_PASSWORD: B_PASSWORD,
-      NIXI_OTE_B_CERT: clientB.cert,
-      NIXI_OTE_B_KEY: clientB.key,
+      ...accountEnv(),
+      NIXI_OTE_GLUE_IPV4: '1.2.3.4',
+      NIXI_OTE_GLUE_IPV6: '2400:1234::53',
       NIXI_OTE_PREFIX: 'OTE',
       NIXI_OTE_OUT: out,
       NIXI_OTE_IDLE_SECONDS: '8',
@@ -122,7 +139,12 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
     }
     assert.equal(report.greeting.serverId, 'nixi EPP Server - test');
     const byId = (id: string) => report.steps.find((s) => s.id === id)!;
+    for (const id of ['S05.1', 'S05.2', 'S05.3', 'S05.4', 'S05.5', 'S05.6']) assert.equal(byId(id).pass, true, `${id} with glue`);
     assert.equal(byId('S07.3').code, 2004, 'the stale renew is refused with 2004');
+    assert.equal(byId('S13.1').code, 2004, '.in refuses table hi');
+    assert.equal(byId('S13.3').pass, true, '.भारत takes table hi');
+    assert.equal(byId('S13.3i').pass, true, 'uname from the A-label');
+    assert.ok(['S13.2', 'S13.4', 'S13.5'].every((id) => report.steps.some((s) => s.id === id)), 'the recorded IDN cases ran');
     assert.equal(byId('S08.4').code, 2202);
     assert.equal(byId('S08.5').code, 1001);
     assert.equal(byId('S08.12').pass, true, 'B sponsors the domain after the approval');

@@ -274,12 +274,13 @@ describe('7. every contact of each role', () => {
     fake.seedContact('EX_T3');
     fake.seedDomain('two-tech.in', { contacts: [{ type: 'tech', id: 'EX_T1' }, { type: 'tech', id: 'EX_T2' }] });
     const before = await client.domain.info('two-tech.in');
-    assert.deepEqual(before.contactList, [{ type: 'tech', id: 'EX_T1' }, { type: 'tech', id: 'EX_T2' }]);
+    // The registry stores contact ids in lower case.
+    assert.deepEqual(before.contactList, [{ type: 'tech', id: 'ex_t1' }, { type: 'tech', id: 'ex_t2' }]);
     await client.domain.setContacts('two-tech.in', { tech: 'EX_T3' });
     const info = await client.domain.info('two-tech.in');
-    assert.deepEqual(info.contactList, [{ type: 'tech', id: 'EX_T3' }]);
-    assert.equal(info.contacts.tech, 'EX_T3');
-    assert.deepEqual(await rawTechs('two-tech.in'), ['EX_T3']);
+    assert.deepEqual(info.contactList, [{ type: 'tech', id: 'ex_t3' }]);
+    assert.equal(info.contacts.tech, 'ex_t3');
+    assert.deepEqual(await rawTechs('two-tech.in'), ['ex_t3']);
     await client.close();
   });
 
@@ -291,7 +292,7 @@ describe('7. every contact of each role', () => {
     const r = await client.domain.setContacts('many-tech.in', { tech: ['EX_T4', 'EX_T3'] });
     assert.deepEqual(r.changed, ['tech']);
     const info = await client.domain.info('many-tech.in');
-    assert.deepEqual(info.contactList, [{ type: 'admin', id: 'EX_T1' }, { type: 'tech', id: 'EX_T4' }, { type: 'tech', id: 'EX_T3' }]);
+    assert.deepEqual(info.contactList, [{ type: 'admin', id: 'ex_t1' }, { type: 'tech', id: 'ex_t4' }, { type: 'tech', id: 'ex_t3' }]);
     const sent = fake.commands.length;
     const again = await client.domain.setContacts('many-tech.in', { tech: ['EX_T3', 'EX_T4'], admin: 'EX_T1' });
     assert.deepEqual(again.changed, []);

@@ -71,6 +71,9 @@ const ALLOW_PASSWORD_CHANGE = env.NIXI_OTE_ALLOW_PASSWORD_CHANGE === '1';
 const IDLE_SECONDS = Number(env.NIXI_OTE_IDLE_SECONDS || 45);
 const TRANSFER_WAIT = Number(env.NIXI_OTE_TRANSFER_WAIT || 0);
 const IDN_TABLE = env.NIXI_OTE_IDN_TABLE || 'hi';
+// Glue for the in-zone host of S05: public addresses of a machine you control (OT&E refuses
+// documentation and other special-use ranges, and an in-zone host without glue).
+const GLUE = [env.NIXI_OTE_GLUE_IPV4, env.NIXI_OTE_GLUE_IPV6].filter(Boolean);
 const READ_TIMEOUT = Number(env.NIXI_OTE_READ_TIMEOUT || 60);
 
 const started = new Date();
@@ -332,14 +335,18 @@ S.S03 = async () => {
 };
 
 S.S05 = async () => {
+  if (!GLUE.length) return note('S05', 'skipped: set NIXI_OTE_GLUE_IPV4 and NIXI_OTE_GLUE_IPV6 (public addresses) for the in-zone host');
   const d1 = await needD1();
   const c = await live(ca);
   const h = `ns1.${d1}`;
-  const made = await step('S05.1', 'host:create (in-zone, v4+v6)', { ok: true }, () => c.host.create(h, ['192.0.2.53', '2001:db8::53']));
+  const made = await step('S05.1', `host:create (in-zone, ${GLUE.length === 2 ? 'v4+v6' : 'one address'})`, { ok: true }, () => c.host.create(h, GLUE));
   if (made.res) report.created.A.hosts.push(h);
-  await step('S05.2', 'host:info', { ok: true, check: (r) => (r.addrs.includes('192.0.2.53') && r.addrs.includes('2001:db8::53')) || `addrs ${r.addrs}` }, () => c.host.info(h));
-  await step('S05.3', 'host:update addrs', { ok: true }, () => c.host.setAddresses(h, ['192.0.2.54', '2001:db8::53']));
-  await step('S05.4', 'host:info', { ok: true, check: (r) => (r.addrs.includes('192.0.2.54') && !r.addrs.includes('192.0.2.53')) || `addrs ${r.addrs}` }, () => c.host.info(h));
+  else return;
+  await step('S05.2', 'host:info', { ok: true, check: (r) => GLUE.every((a) => r.addrs.includes(a.toLowerCase())) || `addrs ${r.addrs}` }, () => c.host.info(h));
+  if (GLUE.length === 2) {
+    await step('S05.3', 'host:update addrs (IPv4 only)', { ok: true }, () => c.host.setAddresses(h, [GLUE[0]]));
+    await step('S05.4', 'host:info', { ok: true, check: (r) => (r.addrs.length === 1 && r.addrs[0] === GLUE[0].toLowerCase()) || `addrs ${r.addrs}` }, () => c.host.info(h));
+  } else note('S05.3', 'one glue address given: the address update is skipped');
   await step('S05.5', 'domain:update NS (child host)', { ok: true }, () => c.domain.setNameservers(d1, [h, nsExt[0]]));
   await step('S05.6', 'domain:info', { ok: true, check: (r) => r.nameservers.includes(h) || `NS ${r.nameservers}` }, () => c.domain.info(d1));
 };
@@ -489,15 +496,37 @@ S.S12 = async () => {
 
 S.S13 = async () => {
   const c = await live(ca);
-  if (!c.extensions.includes(NS.idn)) return note('S13', 'idn-1.0 not offered by the greeting');
-  // The registry guide documents IDN create (onboarding §5.3). A Devanagari name, unique per run.
-  const digits = stamp.slice(-6).replace(/\d/g, (d) => String.fromCharCode(0x966 + Number(d)));
-  const idn = `परीक्षा${digits}.in`;
+  const idnOffered = c.extensions.includes(NS.idn);
+  if (!idnOffered) note('S13', 'idn-1.0 not offered by the greeting');
   await needContacts();
-  const r = await step('S13.1', `domain:create IDN (table ${IDN_TABLE})`, { ok: true }, () => c.domain.create({ name: idn, idnTable: IDN_TABLE, registrant: ctx.registrant, contacts: { admin: ctx.tech, tech: ctx.tech, billing: ctx.tech } }));
-  if (!r.res) return;
-  report.created.A.domains.push(r.res.name);
-  await step('S13.2', 'domain:info IDN', { ok: true, check: (x) => x.uname === idn.normalize('NFC') || `uname ${x.uname}` }, () => c.domain.info(idn));
+  // Devanagari LETTERS only: OT&E refuses Devanagari digits in a label for table hin_deva. The
+  // run's time picks the letters, so each run has new names. Measured on 12 Dec 2026: table "hi"
+  // on .in is 2004 "idn table hin_deva invalid for this tld"; on .भारत the table is accepted.
+  const LETTERS = 'कखगघचछजझटठ';
+  const tail = stamp.slice(-6).replace(/\d/g, (d) => LETTERS[Number(d)]);
+  const roles = { registrant: ctx.registrant, contacts: { admin: ctx.tech, tech: ctx.tech, billing: ctx.tech } };
+  const keep = (r) => {
+    if (r.res) report.created.A.domains.push(r.res.name);
+    return r;
+  };
+  // uname is computed from the A-label (the registry echoes U-labels garbled).
+  const sameName = (want) => (r) => r.uname === want.normalize('NFC') || `uname ${r.uname}`;
+  if (idnOffered) {
+    await step('S13.1', `domain:create IDN .in, table ${IDN_TABLE}`, { refused: [2004] }, async () => keep({ res: await c.domain.create({ name: `परीक्षा${tail}क.in`, idnTable: IDN_TABLE, ...roles }) }).res);
+  }
+  const bharat = `परीक्षा${tail}.भारत`;
+  const chk = await step('S13.2', 'domain:check .भारत', { record: true }, () => c.domain.check([bharat]));
+  if (chk.res) note('S13.2', `.भारत check: ${JSON.stringify(chk.res.domains.map((d) => ({ name: d.name, available: d.available, reason: d.reason })))}`);
+  if (idnOffered) {
+    const b = keep(await step('S13.3', `domain:create .भारत, table ${IDN_TABLE}`, { ok: true }, () => c.domain.create({ name: bharat, idnTable: IDN_TABLE, ...roles })));
+    if (b.res) await step('S13.3i', 'domain:info .भारत', { ok: true, check: sameName(bharat) }, () => c.domain.info(bharat));
+  }
+  const onIn = `परीक्षा${tail}.in`;
+  const a = keep(await step('S13.4', 'domain:create .in, Unicode label, no idn extension', { record: true }, () => c.domain.create({ name: onIn, ...roles })));
+  if (a.res) await step('S13.4i', 'domain:info .in IDN', { record: true }, () => c.domain.info(onIn));
+  const bare = `परीक्षा${tail}ख.भारत`;
+  const nb = keep(await step('S13.5', 'domain:create .भारत, no idn extension', { record: true }, () => c.domain.create({ name: bare, ...roles })));
+  if (nb.res) await step('S13.5i', 'domain:info .भारत (no extension)', { record: true }, () => c.domain.info(bare));
 };
 
 S.S14 = async () => {

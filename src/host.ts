@@ -7,7 +7,17 @@ import type { HostActionResult, HostCheckResult, HostCreateResult, HostEnsureRes
 import * as v from './validate.js';
 import { children, textOf } from './xml.js';
 
-/** Create the host objects the registry does not know yet (without addresses). Inside `exclusive`. */
+/** A host inside .in or .भारत needs its addresses at the registry ("requires glue", 2308, measured on OT&E). */
+function needsGlue(names: string[]): string {
+  const many = names.length > 1;
+  return `${names.join(', ')} ${many ? 'are' : 'is'} inside a zone of the .IN Registry, so the registry needs ${many ? 'their' : 'its'} addresses (glue): create ${many ? 'each' : 'it'} first with host.create(name, [addresses])`;
+}
+
+/**
+ * Create the host objects the registry does not know yet (without addresses). A missing host
+ * inside .in or .भारत cannot be created that way, so it is refused before any create is sent.
+ * Inside `exclusive`.
+ */
 export async function ensureHosts(r: Runner, names: readonly string[]): Promise<{ created: string[]; existing: string[]; last: ResultMeta | null }> {
   if (!names.length) return { created: [], existing: [], last: null };
   const res = await r.send('host:check', (id) => build.hostCheck(names, id));
@@ -15,6 +25,8 @@ export async function ensureHosts(r: Runner, names: readonly string[]): Promise<
   const created: string[] = [];
   const existing: string[] = [];
   const answered = new Map(checkItems(res, NS.host, 'name').map((h) => [h.key.toLowerCase(), h.available]));
+  const missingInZone = names.filter((n) => answered.get(n) !== false && v.isInZone(n));
+  if (missingInZone.length) throw invalid(needsGlue(missingInZone));
   for (const name of names) {
     const available = answered.get(name);
     if (available === false) {
@@ -86,10 +98,14 @@ export class HostCommands {
     };
   }
 
-  /** Create a host. Addresses (glue) only for a host inside a domain of this registry. */
+  /**
+   * Create a host. A host inside .in or .भारत needs at least one public address (glue); a host
+   * outside them takes none.
+   */
   async create(name: string, addrs: string[] = []): Promise<HostCreateResult> {
     const n = v.hostName(name);
-    const ips = v.ipAddresses(addrs);
+    const ips = v.hostAddresses(addrs);
+    if (!ips.length && v.isInZone(n)) throw invalid(needsGlue([n]));
     return this.#r.exclusive(async () => {
       const res = await this.#r.send('host:create', (id) => build.hostCreate(n, ips, id));
       const crDate = isoDate(textOf(resData(res, NS.host, 'creData'), NS.host, 'crDate'));
@@ -100,8 +116,14 @@ export class HostCommands {
   async update(name: string, changes: HostUpdate): Promise<HostActionResult> {
     const n = v.hostName(name);
     if (!changes || typeof changes !== 'object') throw invalid('changes must be an object { add, rem, chg }');
-    const part = (p: HostUpdate['add'], field: string) =>
-      p ? { addrs: p.addrs ? v.ipAddresses(p.addrs, `${field}.addrs`) : [], statuses: p.statuses ? v.statuses(p.statuses, v.HOST_CLIENT_STATUSES, `${field}.statuses`) : [] } : undefined;
+    // Added addresses must be public; any valid address can be removed (a wrong one included).
+    const part = (p: HostUpdate['add'], field: 'add' | 'rem') =>
+      p
+        ? {
+            addrs: p.addrs ? (field === 'add' ? v.hostAddresses(p.addrs, `${field}.addrs`) : v.ipAddresses(p.addrs, `${field}.addrs`)) : [],
+            statuses: p.statuses ? v.statuses(p.statuses, v.HOST_CLIENT_STATUSES, `${field}.statuses`) : [],
+          }
+        : undefined;
     const add = part(changes.add, 'add');
     const rem = part(changes.rem, 'rem');
     const newName = changes.chg?.name !== undefined ? v.hostName(changes.chg.name, 'chg.name') : undefined;
@@ -129,7 +151,8 @@ export class HostCommands {
   /** Set the host's addresses to exactly this list (adds and removes what differs, in one update). */
   async setAddresses(name: string, addrs: string[]): Promise<SetAddressesResult> {
     const n = v.hostName(name);
-    const wanted = v.ipAddresses(addrs);
+    const wanted = v.hostAddresses(addrs);
+    if (!wanted.length && v.isInZone(n)) throw invalid(needsGlue([n]));
     return this.#r.exclusive(async () => {
       const info = await this.#info(n);
       const added = wanted.filter((ip) => !info.addrs.includes(ip));

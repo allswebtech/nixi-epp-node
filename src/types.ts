@@ -240,8 +240,9 @@ export interface DomainCreateInput {
   /** For a premium or otherwise non-standard price. */
   fee?: FeeAgreement;
   /**
-   * IDN table identifier (idn-1.0 `<idn:table>`) the registry assigned for the name's script or
-   * language, e.g. "hi". Required for an internationalised name, refused for an ASCII one.
+   * IDN table identifier (idn-1.0 `<idn:table>`) for the name's script or language. When given,
+   * the idn extension (table and U-label) is sent; refused for an ASCII name. Optional: OT&E
+   * refused table "hi" for .in (2004 "idn table hin_deva invalid for this tld", 12 Dec 2026).
    */
   idnTable?: string;
 }

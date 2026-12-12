@@ -127,7 +127,8 @@ export class DomainCommands {
     return {
       ...meta(res),
       name: infoName,
-      uname: textOf(idn, NS.idn, 'uname')?.normalize('NFC') ?? v.toUnicode(infoName),
+      // From the A-label, never from the registry's <idn:uname>: OT&E echoes U-labels garbled.
+      uname: v.toUnicode(infoName),
       idnTable: textOf(idn, NS.idn, 'table'),
       roid: textOf(d, NS.domain, 'roid'),
       statuses: statusesOf(d, NS.domain),
@@ -193,11 +194,13 @@ export class DomainCommands {
     const dsData = input.dsData === undefined ? [] : v.dsData(input.dsData);
     const fee = feeOption(input.fee);
     let idn: { table: string; uname: string } | undefined;
-    if (v.isIdn(name)) {
-      // idn-1.0 (guide §5.3, draft-ietf-eppext-idnmap §3.2.1): an IDN create carries the table and the U-label.
-      if (input.idnTable === undefined) throw invalid(`${name} is an internationalised name, so create needs idnTable: the IDN table identifier the registry gave you for its script or language`);
+    if (input.idnTable !== undefined) {
+      // idn-1.0 (guide §5.3): the table and the U-label, sent only when a table is given. OT&E
+      // refused table "hi" for .in (2004 "idn table hin_deva invalid for this tld", 12 Dec 2026),
+      // so the library leaves the choice to the caller and the registry.
+      if (!v.isIdn(name)) throw invalid('idnTable is only for an internationalised name');
       idn = { table: v.idnTable(input.idnTable), uname: v.toUnicode(name) };
-    } else if (input.idnTable !== undefined) throw invalid('idnTable is only for an internationalised name');
+    }
     return this.#r.exclusive(async () => {
       if (idn) this.#r.needExtension(NS.idn, 'an internationalised name');
       if (dsData.length) this.#r.needExtension(NS.secDNS, 'DS records');

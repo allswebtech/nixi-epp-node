@@ -14,7 +14,9 @@ Planned as 1.0.0, the first release.
 - Every answer must echo the clTRID of its command: a wrong or missing one ends the session, and nothing of that answer is reported as the command's.
 - Domain commands: `check` (with fee-0.7 prices), `info` (with `contactList`, every contact of every role), `create` (with DS records, fees and `idnTable`), `renew`, `update`, `delete`, `transferRequest`, `transferQuery`, `transferApprove`, `transferReject`, `transferCancel`, `restore` and `restoreReport` (RFC 3915).
 - Domain helpers: `setNameservers`, `setLock`, `setContacts` (each role gets exactly the contacts given, one id or a list), `getAuthCode`, `resetAuthCode`, and `isOurs(name, { registrant, createdAfter })` for the retry of a create whose answer was lost.
-- Internationalised names under `.in` (idn-1.0): Unicode input converted with `node:url` `domainToASCII`, `idnTable` on create, `uname` (Unicode form) in every domain result and `idnTable` in `domain.info`. Names outside `.in`, such as `.भारत`, are refused: the registry's guide documents `.in` names only.
+- Internationalised names under `.in` and `.भारत` (idn-1.0): Unicode input converted with `node:url` `domainToASCII`; with `idnTable`, a create sends the extension (table and U-label); `uname` (Unicode form, computed from the A-label) in every domain result and `idnTable` in `domain.info`. Other TLDs are refused.
+- Host addresses: only public unicast IPv4 and IPv6 for glue (private, loopback, link-local, multicast, documentation, benchmarking, reserved and unspecified ranges refused before sending), and a host inside `.in` or `.भारत` needs at least one, so `host.create` and `setNameservers` refuse a missing in-zone host before sending.
+- Generated contact ids are lower case, as the registry stores them.
 - Contact commands: `check`, `info`, `create` (with generated ids), `update`, `delete`.
 - Host commands: `check`, `info`, `create`, `update`, `delete`, and the helpers `ensure` and `setAddresses`; a host that another worker creates between the check and the create counts as existing.
 - Poll: `request` and `ack`.

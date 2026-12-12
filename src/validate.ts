@@ -2,7 +2,7 @@
  * Checks made before anything is sent. Each failure is a `validation` error that names the field,
  * so a mistake costs no registry session and no registry error code.
  */
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { domainToASCII, domainToUnicode } from 'node:url';
 
 import { invalid } from './errors.js';
@@ -67,17 +67,31 @@ export function idnTable(value: unknown, field = 'idnTable'): string {
   return v;
 }
 
+/** .भारत (Bharat, Devanagari), the IDN ccTLD of the .IN Registry; A-label form. */
+export const BHARAT_TLD = 'xn--h2brj9c';
+
 /**
- * A .IN domain name: `example.in` or `example.co.in` (any second-level zone the registry runs), in
- * ASCII or Unicode. Returned as its A-label form, lower-cased, trailing dot removed. IDN TLDs such
- * as .भारत are refused: the registry's EPP guide documents .in zones only.
+ * A domain name of the .IN Registry, in ASCII or Unicode: `example.in` or `example.co.in` (any
+ * second-level zone of .in), or `उदाहरण.भारत`. Returned as its A-label form, lower-cased,
+ * trailing dot removed. Other TLDs are refused.
  */
 export function domainName(value: unknown, field = 'domain name'): string {
   const h = hostLike(value, field);
   const labels = h.split('.');
-  if (labels[labels.length - 1] !== 'in') throw invalid(`${field} "${h}" is not a .in name (the .IN Registry runs .in and its zones such as .co.in)`);
+  const tld = labels[labels.length - 1];
+  if (tld === BHARAT_TLD) {
+    if (labels.length !== 2) throw invalid(`${field} "${h}" has too many labels (a .भारत domain is name.भारत)`);
+    return h;
+  }
+  if (tld !== 'in') throw invalid(`${field} "${h}" is not a name of the .IN Registry (.in, its zones such as .co.in, and .भारत)`);
   if (labels.length > 3) throw invalid(`${field} "${h}" has too many labels (a .IN domain is example.in or example.co.in)`);
   return h;
+}
+
+/** True when a host name lies inside a TLD of this registry, so the registry needs its addresses (glue). */
+export function isInZone(host: string): boolean {
+  const tld = host.slice(host.lastIndexOf('.') + 1);
+  return tld === 'in' || tld === BHARAT_TLD;
 }
 
 /** A host (name server) name, in any TLD. */
@@ -176,6 +190,81 @@ export function ipAddress(value: unknown, field = 'address'): { ip: string; vers
 
 export function ipAddresses(value: unknown, field = 'addrs'): string[] {
   return list(value, field, (v, f) => ipAddress(v, f).ip, { max: 13 });
+}
+
+type Rule = [list: BlockList, what: string];
+let rules: { v4: Rule[]; v6: Rule[]; global6: BlockList } | null = null;
+
+/** Address ranges a name server cannot use (IANA special-purpose registries, RFC 6890 and later). Built on first use. */
+function specialUse(): NonNullable<typeof rules> {
+  if (rules) return rules;
+  const rule = (type: 'ipv4' | 'ipv6', net: string, bits: number, what: string): Rule => {
+    const b = new BlockList();
+    b.addSubnet(net, bits, type);
+    return [b, what];
+  };
+  const v4 = (net: string, bits: number, what: string) => rule('ipv4', net, bits, what);
+  const v6 = (net: string, bits: number, what: string) => rule('ipv6', net, bits, what);
+  const global6 = new BlockList();
+  global6.addSubnet('2000::', 3, 'ipv6');
+  rules = {
+    v4: [
+      v4('0.0.0.0', 32, 'the unspecified'),
+      v4('0.0.0.0', 8, 'a "this network" (RFC 791)'),
+      v4('10.0.0.0', 8, 'a private (RFC 1918)'),
+      v4('100.64.0.0', 10, 'a shared, carrier-grade NAT (RFC 6598)'),
+      v4('127.0.0.0', 8, 'a loopback'),
+      v4('169.254.0.0', 16, 'a link-local'),
+      v4('172.16.0.0', 12, 'a private (RFC 1918)'),
+      v4('192.0.0.0', 24, 'an IETF protocol assignment (RFC 6890)'),
+      v4('192.0.2.0', 24, 'a documentation (TEST-NET-1, RFC 5737)'),
+      v4('192.88.99.0', 24, 'a retired 6to4 relay (RFC 7526)'),
+      v4('192.168.0.0', 16, 'a private (RFC 1918)'),
+      v4('198.18.0.0', 15, 'a benchmarking (RFC 2544)'),
+      v4('198.51.100.0', 24, 'a documentation (TEST-NET-2, RFC 5737)'),
+      v4('203.0.113.0', 24, 'a documentation (TEST-NET-3, RFC 5737)'),
+      v4('224.0.0.0', 4, 'a multicast'),
+      v4('240.0.0.0', 4, 'a reserved (RFC 1112)'),
+    ],
+    v6: [
+      v6('::', 128, 'the unspecified'),
+      v6('::1', 128, 'the loopback'),
+      v6('::ffff:0:0', 96, 'an IPv4-mapped'),
+      v6('fc00::', 7, 'a unique local (private, RFC 4193)'),
+      v6('fe80::', 10, 'a link-local'),
+      v6('fec0::', 10, 'a site-local (retired, RFC 3879)'),
+      v6('ff00::', 8, 'a multicast'),
+      v6('2001:db8::', 32, 'a documentation (RFC 3849)'),
+      v6('3fff::', 20, 'a documentation (RFC 9637)'),
+      v6('2001::', 32, 'a Teredo (RFC 4380)'),
+      v6('2001:2::', 48, 'a benchmarking (RFC 5180)'),
+      v6('2001:10::', 28, 'an ORCHID (RFC 4843)'),
+      v6('2001:20::', 28, 'an ORCHIDv2 (RFC 7343)'),
+    ],
+    global6,
+  };
+  return rules;
+}
+
+/**
+ * A name server's address: a public unicast address. Private, loopback, link-local, multicast,
+ * documentation, benchmarking, reserved and unspecified addresses are refused here (the registry
+ * refuses them too: 2306 "address … forbidden by rule for 192.0.2.0/24", measured on OT&E).
+ */
+export function publicAddress(value: unknown, field = 'address'): string {
+  const { ip, version } = ipAddress(value, field);
+  const r = specialUse();
+  const type = version === 'v4' ? 'ipv4' : 'ipv6';
+  for (const [list, what] of version === 'v4' ? r.v4 : r.v6) {
+    if (list.check(ip, type)) throw invalid(`${field} ${ip} is ${what} address; a name server needs a public address`);
+  }
+  if (version === 'v6' && !r.global6.check(ip, 'ipv6')) throw invalid(`${field} ${ip} is not a global unicast address (2000::/3); a name server needs a public address`);
+  return ip;
+}
+
+/** Addresses (glue) to give a host: public unicast IPv4 or IPv6, at most 13. */
+export function hostAddresses(value: unknown, field = 'addrs'): string[] {
+  return list(value, field, publicAddress, { max: 13 });
 }
 
 function text(value: unknown, field: string, max: number, opts: { ascii: boolean; required: boolean }): string | null {

@@ -20,6 +20,8 @@ export const OTHER_REGISTRAR = 'other_in';
 export const DEFAULT_EXT = [NS.secDNS, NS.rgp, NS.idn, NS.fee, 'urn:ietf:params:xml:ns:launch-1.0'];
 /** IDN tables the fake knows (a real registry publishes its own list). */
 export const IDN_TABLES = new Set(['hi', 'bn']);
+/** The registry's own names for them ("idn table hin_deva invalid for this tld" answered table "hi"). */
+const IDN_TABLE_NAMES: Record<string, string> = { hi: 'hin_deva', bn: 'ben_beng' };
 export const DEFAULT_OBJ = [NS.domain, NS.contact, NS.host];
 
 export type Step =
@@ -159,9 +161,10 @@ export class FakeRegistry {
   readonly domains = new Map<string, Domain>();
   readonly contacts = new Map<string, Contact>();
   readonly hosts = new Map<string, Host>();
-  readonly queue: Array<{ id: string; qDate: Date; msg: string; domain?: string }> = [];
+  /** Poll queues by registrar. A message keeps the transfer data of the moment it was queued (as OT&E does). */
+  readonly queues = new Map<string, Array<{ id: string; qDate: Date; msg: string; trnData: string }>>();
   readonly reserved = new Set<string>(['reserved.in']);
-  /** Premium names and their create price (USD). */
+  /** Premium names and their create price (INR, the registry's currency). */
   readonly premium = new Map<string, string>([['premium.in', '2000.00']]);
   readonly sessions = new Set<Session>();
   extURIs: string[];
@@ -252,9 +255,10 @@ export class FakeRegistry {
     const now = new Date();
     const d: Domain = {
       name,
-      roid: `D${++this.seq}-IN`,
+      // The registry's form, as OT&E shows it: DO_<32 hex>-NIXI.
+      roid: `DO_${randomBytes(16).toString('hex')}-NIXI`,
       clID: CLIENT_ID,
-      registrant: 'EX_C1',
+      registrant: 'ex_c1',
       contacts: [],
       ns: [],
       statuses: ['ok'],
@@ -268,11 +272,15 @@ export class FakeRegistry {
       idn: null,
       ...over,
     };
+    // Contact ids are stored in lower case (OT&E, 12 Dec 2026).
+    d.registrant = d.registrant.toLowerCase();
+    d.contacts = d.contacts.map((c) => ({ type: c.type, id: c.id.toLowerCase() }));
     this.domains.set(name, d);
     return d;
   }
 
   seedContact(id: string, clID = CLIENT_ID): void {
+    id = id.toLowerCase();
     this.contacts.set(id, { id, roid: `C${++this.seq}-IN`, clID, fields: { name: 'Seed Person', street: ['1 Example Road'], city: 'Example City', cc: 'IN', voice: '+91.1234567890', email: 'seed@example.in' }, statuses: ['ok'], authInfo: 'Seed-Auth1!', crDate: new Date() });
   }
 
@@ -281,8 +289,17 @@ export class FakeRegistry {
     this.hosts.set(name, { name, roid: `H${++this.seq}-IN`, clID, addrs, statuses: ['ok'], crDate: new Date() });
   }
 
-  enqueue(msg: string, domain?: string): void {
-    this.queue.push({ id: String(this.msgSeq++), qDate: new Date(), msg, domain });
+  /** Queue a poll message for a registrar (default: the test registrar). */
+  enqueue(msg: string, clID = CLIENT_ID, trnData = ''): void {
+    const q = this.queues.get(clID) ?? [];
+    q.push({ id: String(this.msgSeq++), qDate: new Date(), msg, trnData });
+    this.queues.set(clID, q);
+  }
+
+  /** The messages OT&E queues for a transfer: to the gaining registrar first, then to the losing one. */
+  private transferNotice(d: Domain, verb: 'REJECTED' | 'COMPLETED' | 'ABORTED', gaining: string, losing: string): void {
+    const t = this.trnData(d);
+    for (const to of [gaining, losing]) this.enqueue(`Transfer of domain: ${d.name} has been ${verb}`, to, t);
   }
 
   // ─── wire ──────────────────────────────────────────────────────────────
@@ -414,9 +431,9 @@ export class FakeRegistry {
   }
 
   response(code: number, clTRID: string | null, resData = '', extension = '', reason?: string, msg?: string, value?: string, msgQ = ''): string {
-    const ext = reason ? `<extValue><value><text>${esc(reason)}</text></value><reason>${esc(reason)}</reason></extValue>` : '';
-    const val = value ? `<value>${value}</value>` : '';
-    return `<?xml version="1.0" encoding="UTF-8"?><epp xmlns="${NS.epp}"><response><result code="${code}"><msg>${esc(msg ?? MSG[code] ?? 'error')}</msg>${val}${ext}</result>${msgQ}${resData ? `<resData>${resData}</resData>` : ''}${extension ? `<extension>${extension}</extension>` : ''}<trID>${clTRID ? `<clTRID>${esc(clTRID)}</clTRID>` : ''}<svTRID>SV-${randomBytes(6).toString('hex')}</svTRID></trID></response></epp>`;
+    // OT&E puts its reason in <result><value><msg> (measured 12 Dec 2026).
+    const val = `${value ? `<value>${value}</value>` : ''}${reason ? `<value><msg>${esc(reason)}</msg></value>` : ''}`;
+    return `<?xml version="1.0" encoding="UTF-8"?><epp xmlns="${NS.epp}"><response><result code="${code}"><msg>${esc(msg ?? MSG[code] ?? 'error')}</msg>${val}</result>${msgQ}${resData ? `<resData>${resData}</resData>` : ''}${extension ? `<extension>${extension}</extension>` : ''}<trID>${clTRID ? `<clTRID>${esc(clTRID)}</clTRID>` : ''}<svTRID>SV-${randomBytes(6).toString('hex')}</svTRID></trID></response></epp>`;
   }
 
   // ─── commands ──────────────────────────────────────────────────────────
@@ -451,8 +468,14 @@ export class FakeRegistry {
               const command = textOf(d, NS.fee, 'command') ?? 'create';
               const years = Number(textOf(d, NS.fee, 'period') ?? '1');
               const premium = this.premium.get(n);
-              const fees = premium && command === 'create' ? `<fee:fee description="Registration fee" refundable="1" grace-period="P5D">${premium}</fee:fee>` : `<fee:fee description="Registration fee">${(8 * years).toFixed(2)}</fee:fee>`;
-              return `<fee:cd><fee:name>${esc(n)}</fee:name><fee:currency>USD</fee:currency><fee:command>${esc(command)}</fee:command><fee:period unit="y">${years}</fee:period>${fees}${premium ? '<fee:class>premium</fee:class>' : ''}</fee:cd>`;
+              // Measured on OT&E (12 Dec 2026): INR, class standard, whole rupees: 500 a year for
+              // create, renew and transfer, 1500 for a restore. Descriptions as in the guide.
+              const what: Record<string, string> = { create: 'Domain registration (per year)', renew: 'Domain renewal (per year)', transfer: 'Domain transfer (per year)', restore: 'Domain Restore' };
+              const fees =
+                premium && command === 'create'
+                  ? `<fee:fee description="Domain registration (per year)" refundable="1" grace-period="P5D">${premium}</fee:fee>`
+                  : `<fee:fee description="${what[command] ?? 'Fee'}">${command === 'restore' ? 1500 : 500 * years}</fee:fee>`;
+              return `<fee:cd><fee:name>${esc(n)}</fee:name><fee:currency>INR</fee:currency><fee:command>${esc(command)}</fee:command><fee:period unit="y">${years}</fee:period>${fees}<fee:class>${premium && command === 'create' ? 'premium' : 'standard'}</fee:class></fee:cd>`;
             })
             .join('');
           feeExt = `<fee:chkData xmlns:fee="${NS.fee}">${cds}</fee:chkData>`;
@@ -462,7 +485,7 @@ export class FakeRegistry {
       case 'domain:info': {
         const n = textOf(obj, NS.domain, 'name') ?? '';
         const d = this.domains.get(n);
-        if (!d) throw new Refusal(2303);
+        if (!d) throw new Refusal(2303, '#20008 - domain object not found using search term');
         const pw = textOf(child(obj, NS.domain, 'authInfo'), NS.domain, 'pw');
         const sponsor = d.clID === me;
         if (!sponsor && pw !== null && pw !== d.authInfo) throw new Refusal(2202);
@@ -485,24 +508,33 @@ export class FakeRegistry {
         if (this.domains.has(n)) throw new Refusal(2302, 'this domain name already exists in the registry');
         if (this.reserved.has(n)) throw new Refusal(2308, `registration of domain ${n} is restricted by policy "Reserved"`);
         const years = Number(textOf(obj, NS.domain, 'period') ?? '1');
-        const registrant = textOf(obj, NS.domain, 'registrant') ?? '';
+        const registrant = (textOf(obj, NS.domain, 'registrant') ?? '').toLowerCase();
         if (!this.contacts.has(registrant)) throw new Refusal(2308, 'domain registrant references a nonexistent contact id');
-        const contacts = children(obj, NS.domain, 'contact').map((c) => ({ type: c.attrs.type ?? '', id: c.text.trim() }));
+        const contacts = children(obj, NS.domain, 'contact').map((c) => ({ type: c.attrs.type ?? '', id: c.text.trim().toLowerCase() }));
         for (const c of contacts) if (!this.contacts.has(c.id)) throw new Refusal(2303, `contact object not found using ${c.id}`);
         const ns = children(child(obj, NS.domain, 'ns'), NS.domain, 'hostObj').map((h) => h.text.trim());
         for (const h of ns) if (!this.hosts.has(h)) throw new Refusal(2308, 'host association mapping references a nonexistent host name');
         const idnData = child(ext, NS.idn, 'data');
-        if (n.split('.').some((l) => l.startsWith('xn--'))) {
-          // draft-ietf-eppext-idnmap §3.2.1: an IDN create MUST carry <idn:data>.
-          if (!idnData) throw new Refusal(2003, 'IDN table is required for an internationalised name');
-          if (!IDN_TABLES.has(textOf(idnData, NS.idn, 'table') ?? '')) throw new Refusal(2308, 'domain creation request references a nonexistent IDN table');
+        const tld = n.slice(n.lastIndexOf('.') + 1);
+        if (idnData) {
+          const table = textOf(idnData, NS.idn, 'table') ?? '';
+          if (!IDN_TABLES.has(table)) throw new Refusal(2308, 'domain creation request references a nonexistent IDN table');
+          // Measured on OT&E (12 Dec 2026): .in refuses table "hi", which the registry calls hin_deva;
+          // .भारत takes it, but not Devanagari digits in the label (that code was not reported: 2004 here).
+          if (tld === 'in') throw new Refusal(2004, `idn table ${IDN_TABLE_NAMES[table] ?? table} invalid for this tld`);
+          const uname = textOf(idnData, NS.idn, 'uname') ?? '';
+          if (/[\u0966-\u096F]/.test(uname)) throw new Refusal(2004, `invalid idn ${uname} for table ${IDN_TABLE_NAMES[table] ?? table}`);
+        } else if (n.split('.').some((l) => l.startsWith('xn--'))) {
+          // NOT measured yet: an IDN without <idn:data>. The fake refuses it, as the draft allows
+          // (draft-ietf-eppext-idnmap §3.2.1); S13 of the OT&E suite records the real answer.
+          throw new Refusal(2003, 'IDN table is required for an internationalised name');
         }
         const premium = this.premium.get(n);
         const fc = fee('create');
         if (premium) {
           if (!fc) throw new Refusal(2004, 'Must pass Fee extension data to complete this operation');
           const given = children(fc, NS.fee, 'fee').reduce((a, f) => a + Number(f.text), 0);
-          if (given < Number(premium)) throw new Refusal(2004, `Fee mismatch. Server assessed a total fee of ${premium} USD, client provided ${given} USD.`);
+          if (given < Number(premium)) throw new Refusal(2004, `Fee mismatch. Server assessed a total fee of ${premium} INR, client provided ${given} INR.`);
         }
         const now = new Date();
         const d = this.seedDomain(n, {
@@ -524,14 +556,14 @@ export class FakeRegistry {
             digest: textOf(r, NS.secDNS, 'digest') ?? '',
           })),
         });
-        const feeOut = premium && fc ? `<fee:creData xmlns:fee="${NS.fee}"><fee:currency>USD</fee:currency><fee:fee applied="immediate" description="Registration fee">${premium}</fee:fee></fee:creData>` : '';
+        const feeOut = premium && fc ? `<fee:creData xmlns:fee="${NS.fee}"><fee:currency>INR</fee:currency><fee:fee applied="immediate" description="Registration fee">${premium}</fee:fee></fee:creData>` : '';
         return this.response(n.startsWith('pending-') ? 1001 : 1000, clTRID, `<domain:creData xmlns:domain="${NS.domain}"><domain:name>${esc(n)}</domain:name><domain:crDate>${iso(d.crDate)}</domain:crDate><domain:exDate>${iso(d.exDate)}</domain:exDate></domain:creData>`, feeOut);
       }
       case 'domain:renew': {
         const d = this.sponsored(obj, me);
         const cur = textOf(obj, NS.domain, 'curExpDate');
-        // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 with no reason.
-        if (cur !== day(d.exDate)) throw new Refusal(2004);
+        // Measured on OT&E (12 Dec 2026): a stale curExpDate is 2004 with this reason.
+        if (cur !== day(d.exDate)) throw new Refusal(2004, `cannot renew ${d.name} - incorrect expiry date: ${d.exDate.toISOString().replace('T', ' ').replace('Z', '')}000 vs ${cur} 00:00:00`);
         const years = Number(textOf(obj, NS.domain, 'period') ?? '1');
         const ex = addYears(d.exDate, years);
         if (ex.getTime() > addYears(new Date(), 10).getTime()) throw new Refusal(2004);
@@ -549,7 +581,8 @@ export class FakeRegistry {
           this.domains.delete(d.name);
           return this.response(1000, clTRID);
         }
-        d.statuses = ['pendingDelete'];
+        // Measured on OT&E: these statuses (inactive stays when the domain has no name server).
+        d.statuses = ['serverUpdateProhibited', 'serverTransferProhibited', 'serverHold', 'pendingDelete', ...(d.ns.length ? [] : ['inactive'])];
         d.rgp = ['redemptionPeriod'];
         return this.response(1001, clTRID);
       }
@@ -562,7 +595,8 @@ export class FakeRegistry {
         if (d.statuses.includes('clientTransferProhibited')) throw new Refusal(2304);
         const now = new Date();
         d.transfer = { status: 'pending', reID: me, reDate: now, acID: d.clID, acDate: new Date(now.getTime() + 5 * 86_400_000) };
-        this.enqueue(`Transfer requested for ${n}`, n);
+        // Measured on OT&E: only the losing registrar is told of a request.
+        this.enqueue(`Transfer request (${n} / ${d.roid}).`, d.clID, this.trnData(d));
         return this.response(1001, clTRID, this.trnData(d));
       }
       case 'domain:transfer:query': {
@@ -575,11 +609,18 @@ export class FakeRegistry {
       case 'domain:transfer:reject': {
         const d = this.sponsored(obj, me);
         if (!d.transfer || d.transfer.status !== 'pending') throw new Refusal(2301);
+        const losing = d.clID;
         if (name.endsWith('approve')) {
           d.transfer.status = 'clientApproved';
           d.clID = d.transfer.reID;
           d.exDate = addYears(d.exDate, 1);
-        } else d.transfer.status = 'clientRejected';
+          // A transferred domain is out of its add grace: its delete is 1001 (measured on OT&E).
+          d.rgp = [];
+          this.transferNotice(d, 'COMPLETED', d.transfer.reID, losing);
+        } else {
+          d.transfer.status = 'clientRejected';
+          this.transferNotice(d, 'REJECTED', d.transfer.reID, losing);
+        }
         return this.response(1000, clTRID, this.trnData(d));
       }
       case 'domain:transfer:cancel': {
@@ -587,15 +628,17 @@ export class FakeRegistry {
         if (!d) throw new Refusal(2303);
         if (!d.transfer || d.transfer.status !== 'pending' || d.transfer.reID !== me) throw new Refusal(2301);
         d.transfer.status = 'clientCancelled';
+        this.transferNotice(d, 'ABORTED', me, d.clID);
         return this.response(1000, clTRID, this.trnData(d));
       }
       case 'contact:check': {
         const ids = children(obj, NS.contact, 'id').map((e) => e.text.trim());
-        const cd = ids.map((id) => `<contact:cd><contact:id avail="${this.contacts.has(id) ? 0 : 1}">${esc(id)}</contact:id></contact:cd>`).join('');
+        const cd = ids.map((id) => `<contact:cd><contact:id avail="${this.contacts.has(id.toLowerCase()) ? 0 : 1}">${esc(id)}</contact:id></contact:cd>`).join('');
         return this.response(1000, clTRID, `<contact:chkData xmlns:contact="${NS.contact}">${cd}</contact:chkData>`);
       }
       case 'contact:create': {
-        const id = textOf(obj, NS.contact, 'id') ?? '';
+        // Stored, and answered, in lower case (OT&E: OK_V2XZ… came back as ok_v2xz…).
+        const id = (textOf(obj, NS.contact, 'id') ?? '').toLowerCase();
         if (this.contacts.has(id)) throw new Refusal(2302, 'non-unique contact-id');
         const pi = child(obj, NS.contact, 'postalInfo');
         const addr = child(pi, NS.contact, 'addr');
@@ -611,7 +654,7 @@ export class FakeRegistry {
         return this.response(1000, clTRID, `<contact:creData xmlns:contact="${NS.contact}"><contact:id>${esc(id)}</contact:id><contact:crDate>${iso(c.crDate)}</contact:crDate></contact:creData>`);
       }
       case 'contact:info': {
-        const c = this.contacts.get(textOf(obj, NS.contact, 'id') ?? '');
+        const c = this.contacts.get((textOf(obj, NS.contact, 'id') ?? '').toLowerCase());
         if (!c) throw new Refusal(2303, 'contact object not found');
         const f = c.fields;
         const opt = (k: string) => (f[k] ? `<contact:${k}>${esc(String(f[k]))}</contact:${k}>` : '');
@@ -620,7 +663,7 @@ export class FakeRegistry {
         return this.response(1000, clTRID, body);
       }
       case 'contact:update': {
-        const c = this.contacts.get(textOf(obj, NS.contact, 'id') ?? '');
+        const c = this.contacts.get((textOf(obj, NS.contact, 'id') ?? '').toLowerCase());
         if (!c) throw new Refusal(2303);
         if (c.clID !== me) throw new Refusal(2201);
         for (const st of children(child(obj, NS.contact, 'rem'), NS.contact, 'status')) c.statuses = c.statuses.filter((x) => x !== st.attrs.s);
@@ -641,10 +684,11 @@ export class FakeRegistry {
         return this.response(1000, clTRID);
       }
       case 'contact:delete': {
-        const id = textOf(obj, NS.contact, 'id') ?? '';
+        const id = (textOf(obj, NS.contact, 'id') ?? '').toLowerCase();
         const c = this.contacts.get(id);
         if (!c) throw new Refusal(2303);
-        for (const d of this.domains.values()) if (d.registrant === id || d.contacts.some((x) => x.id === id)) throw new Refusal(2305, 'contact is still in use');
+        // Measured on OT&E: the reason names the contact.
+        for (const d of this.domains.values()) if (d.registrant === id || d.contacts.some((x) => x.id === id)) throw new Refusal(2305, `object ${id} is still in use`);
         this.contacts.delete(id);
         return this.response(1000, clTRID);
       }
@@ -656,13 +700,17 @@ export class FakeRegistry {
       case 'host:create': {
         const n = textOf(obj, NS.host, 'name') ?? '';
         if (this.hosts.has(n)) throw new Refusal(2302, 'non-unique host name');
-        const h: Host = { name: n, roid: `H${++this.seq}-IN`, clID: me, addrs: children(obj, NS.host, 'addr').map((a) => a.text.trim()), statuses: ['ok'], crDate: new Date() };
+        const addrs = children(obj, NS.host, 'addr').map((a) => a.text.trim());
+        // Measured on OT&E (12 Dec 2026).
+        for (const a of addrs) if (a.startsWith('192.0.2.')) throw new Refusal(2306, `address ${a} forbidden by rule for 192.0.2.0/24, Reserved for TEST-NET-1 RFC5737`);
+        if (!addrs.length && (n.endsWith('.in') || n.endsWith('.xn--h2brj9c'))) throw new Refusal(2308, `host ${n} requires glue`);
+        const h: Host = { name: n, roid: `H${++this.seq}-IN`, clID: me, addrs, statuses: ['ok'], crDate: new Date() };
         this.hosts.set(n, h);
         return this.response(1000, clTRID, `<host:creData xmlns:host="${NS.host}"><host:name>${esc(n)}</host:name><host:crDate>${iso(h.crDate)}</host:crDate></host:creData>`);
       }
       case 'host:info': {
         const h = this.hosts.get(textOf(obj, NS.host, 'name') ?? '');
-        if (!h) throw new Refusal(2303, 'host object not found');
+        if (!h) throw new Refusal(2303, '#20014 - host object not found using search term');
         const addrs = h.addrs.map((a) => `<host:addr ip="${a.includes(':') ? 'v6' : 'v4'}">${a}</host:addr>`).join('');
         return this.response(1000, clTRID, `<host:infData xmlns:host="${NS.host}"><host:name>${esc(h.name)}</host:name><host:roid>${h.roid}</host:roid>${h.statuses.map((x) => `<host:status s="${x}"/>`).join('')}${addrs}<host:clID>${esc(h.clID)}</host:clID><host:crID>${esc(h.clID)}</host:crID><host:crDate>${iso(h.crDate)}</host:crDate></host:infData>`);
       }
@@ -689,18 +737,19 @@ export class FakeRegistry {
         return this.response(1000, clTRID);
       }
       case 'poll:req': {
-        const m = this.queue[0];
+        const q = this.queues.get(me) ?? [];
+        const m = q[0];
         if (!m) return this.response(1300, clTRID);
-        const d = m.domain ? this.domains.get(m.domain) : undefined;
-        return this.response(1301, clTRID, d?.transfer ? this.trnData(d) : '', '', undefined, undefined, undefined, `<msgQ count="${this.queue.length}" id="${m.id}"><qDate>${iso(m.qDate)}</qDate><msg>${esc(m.msg)}</msg></msgQ>`);
+        return this.response(1301, clTRID, m.trnData, '', undefined, undefined, undefined, `<msgQ count="${q.length}" id="${m.id}"><qDate>${iso(m.qDate)}</qDate><msg>${esc(m.msg)}</msg></msgQ>`);
       }
       case 'poll:ack': {
         const id = op!.attrs.msgID;
-        const i = this.queue.findIndex((m) => m.id === id);
+        const q = this.queues.get(me) ?? [];
+        const i = q.findIndex((m) => m.id === id);
         if (i < 0) throw new Refusal(2303, 'message not found');
-        this.queue.splice(i, 1);
-        const next = this.queue[0];
-        return this.response(1000, clTRID, '', '', undefined, undefined, undefined, `<msgQ count="${this.queue.length}"${next ? ` id="${next.id}"` : ''}/>`);
+        q.splice(i, 1);
+        const next = q[0];
+        return this.response(1000, clTRID, '', '', undefined, undefined, undefined, `<msgQ count="${q.length}"${next ? ` id="${next.id}"` : ''}/>`);
       }
       default:
         throw new Refusal(2101, `unimplemented ${name}`);
@@ -753,16 +802,18 @@ export class FakeRegistry {
       }
       if (!d.rgp.includes('pendingRestore')) throw new Refusal(2304, 'the domain is not pendingRestore');
       d.rgp = [];
-      d.statuses = ['ok'];
+      // Measured on OT&E: ok, plus inactive for a domain without name servers.
+      d.statuses = d.ns.length ? ['ok'] : ['ok', 'inactive'];
       return this.response(1000, clTRID);
     }
+    if (d.statuses.includes('serverUpdateProhibited')) throw new Refusal(2304, 'object status prohibits operation');
     const removing = children(rem, NS.domain, 'status').map((x) => x.attrs.s);
     if (d.statuses.includes('clientUpdateProhibited') && !removing.includes('clientUpdateProhibited')) throw new Refusal(2304);
     // The registry's order: removals, then changes, then additions.
     for (const st of removing) d.statuses = d.statuses.filter((x) => x !== st);
     for (const h of children(child(rem, NS.domain, 'ns'), NS.domain, 'hostObj')) d.ns = d.ns.filter((x) => x !== h.text.trim());
-    for (const c of children(rem, NS.domain, 'contact')) d.contacts = d.contacts.filter((x) => !(x.type === c.attrs.type && x.id === c.text.trim()));
-    const registrant = textOf(chg, NS.domain, 'registrant');
+    for (const c of children(rem, NS.domain, 'contact')) d.contacts = d.contacts.filter((x) => !(x.type === c.attrs.type && x.id === c.text.trim().toLowerCase()));
+    const registrant = textOf(chg, NS.domain, 'registrant')?.toLowerCase();
     if (registrant) {
       if (!this.contacts.has(registrant)) throw new Refusal(2303);
       d.registrant = registrant;
@@ -770,13 +821,17 @@ export class FakeRegistry {
     const pw = textOf(child(chg, NS.domain, 'authInfo'), NS.domain, 'pw');
     if (pw) d.authInfo = pw;
     for (const h of children(child(add, NS.domain, 'ns'), NS.domain, 'hostObj')) {
+      // Measured on OT&E: adding a name server the domain already has.
+      if (d.ns.includes(h.text.trim())) throw new Refusal(2302, '#31016 - domain - host association already exists');
       if (!this.hosts.has(h.text.trim())) throw new Refusal(2308, 'host association mapping references a nonexistent host name');
       d.ns.push(h.text.trim());
       d.statuses = d.statuses.filter((x) => x !== 'inactive');
     }
     for (const c of children(add, NS.domain, 'contact')) {
-      if (d.contacts.some((x) => x.type === c.attrs.type && x.id === c.text.trim())) throw new Refusal(2302, 'domain - contact association already exists');
-      d.contacts.push({ type: c.attrs.type!, id: c.text.trim() });
+      const id = c.text.trim().toLowerCase();
+      if (d.contacts.some((x) => x.type === c.attrs.type && x.id === id)) throw new Refusal(2302, 'domain - contact association already exists');
+      if (!this.contacts.has(id)) throw new Refusal(2303, `contact object not found using ${id}`);
+      d.contacts.push({ type: c.attrs.type!, id });
     }
     for (const st of children(add, NS.domain, 'status')) {
       if (d.statuses.includes(st.attrs.s!)) throw new Refusal(2302, 'EPP domain status code already present');
