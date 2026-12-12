@@ -1,0 +1,45 @@
+# nixi-epp
+
+> nixi-epp is an unofficial, open-source EPP client for Node.js (TypeScript, ESM and CommonJS, no dependencies) for accredited registrars of the .IN Registry (NIXI, the National Internet Exchange of India), the registry for .in domains, whose EPP platform is operated by Tucows Registry Services (TRS). Also searched as: NIXI EPP, inregistry, IN Registry, Tucows Registry, tucowsregistry. Not affiliated with or endorsed by NIXI, the .IN Registry or Tucows. License MIT.
+
+Install: `npm install nixi-epp` (Node.js 20 or newer). A PHP library with the same API: `composer require allsweb/nixi-epp`.
+
+Key facts:
+
+- Hosts: production `epp.nixiregistry.in:700`, OT&E (test) `epp.ote.nixiregistry.in:700`; pick with `environment: 'production' | 'ote'`. The registry's server root CAs are bundled; certificate verification cannot be switched off.
+- Login needs: client ID, an EPP password of 6 to 16 characters (the registry does not offer loginSec, RFC 8807), a client certificate issued in the registry console (EPP Certificates > New, RSA 4096 CSR) with its key, and a whitelisted IP address.
+- Extensions used when the greeting offers them: secDNS-1.1 (DNSSEC), rgp-1.0 (restore), fee-0.7 (prices). The registry ends a session after 30 s idle and allows 10 sessions per registrar.
+- Every error is `NixiEppError` with `kind` (config, client_cert, server_cert, connect, timeout, transport, protocol, auth, command, validation) and `retryable`; `eppCode` for registry answers.
+
+Key API:
+
+```js
+import { NixiEppClient, checkCredentials, generateAuthCode, isNixiEppError } from 'nixi-epp';
+const client = new NixiEppClient({ environment: 'ote', clientId: 'example_in', password, certificate: '/path/client.crt', privateKey: '/path/client.key' });
+await client.withSession(async (c) => {
+  await c.domain.check(['example.in'], { fee: { command: 'create' } });
+  await c.domain.info('example.in');
+  await c.domain.create({ name: 'example.in', years: 1, registrant: 'EX_C1', contacts: { admin: 'EX_C1', tech: 'EX_C1', billing: 'EX_C1' }, nameservers: ['ns1.example.net'] });
+  await c.domain.renew('example.in', '2027-12-12', 1); // current expiry day
+  await c.domain.setNameservers('example.in', ['ns1.example.net', 'ns2.example.net']);
+  await c.domain.setLock('example.in', true);
+  await c.domain.transferRequest('example.in', { authInfo: 'Code-1' });
+  await c.contact.create({ name: 'Example Person', street: ['1 Example Road'], city: 'New Delhi', cc: 'IN', voice: '+91.9876543210', email: 'person@example.in' });
+  await c.host.ensure(['ns1.example.net']);
+  await c.poll.request();
+});
+```
+
+Other methods: `connect`, `close`, `hello`, `health`; `domain.update`, `delete`, `transferQuery`, `transferApprove`, `transferReject`, `transferCancel`, `restore`, `restoreReport`, `setContacts`, `getAuthCode`, `resetAuthCode`; `contact.check`, `info`, `update`, `delete`; `host.check`, `info`, `create`, `update`, `delete`, `setAddresses`; `poll.ack`; `checkCredentials(options)` for an offline certificate report; `generateAuthCode()`, `generateContactId(prefix)`.
+
+## Docs
+
+- [README](https://github.com/allswebtech/nixi-epp-node#readme): step by step from zero (CSR, console, which file, IP whitelist, OT&E, production), every command, errors, troubleshooting, FAQ
+- [Examples](https://github.com/allswebtech/nixi-epp-node/tree/main/examples): check, register, renew, transfer, poll worker, Next.js route handler, CommonJS
+- [Changelog](https://github.com/allswebtech/nixi-epp-node/blob/main/CHANGELOG.md)
+- [npm package](https://www.npmjs.com/package/nixi-epp)
+
+## Related
+
+- [nixi-epp-php](https://github.com/allswebtech/nixi-epp-php): the same library for PHP
+- [inregistry-registrars-whmcs-module](https://github.com/allswebtech/inregistry-registrars-whmcs-module): .IN Registry registrar module for WHMCS

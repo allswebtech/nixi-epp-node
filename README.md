@@ -1,0 +1,500 @@
+# NIXI EPP client for Node.js
+
+**nixi-epp** is an EPP client for accredited registrars of the .IN Registry: register, renew, transfer and manage `.in` domains from Node.js.
+
+[![CI](https://github.com/allswebtech/nixi-epp-node/actions/workflows/ci.yml/badge.svg)](https://github.com/allswebtech/nixi-epp-node/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/nixi-epp.svg)](https://www.npmjs.com/package/nixi-epp)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
+
+It speaks EPP (the Extensible Provisioning Protocol, RFC 5730–5734) to the .IN Registry (NIXI, the National Internet Exchange of India), the registry for `.in` domains such as `example.in` and `example.co.in`. The registry's EPP platform is operated by Tucows Registry Services (TRS), so this is also an EPP client for the Tucows Registry platform as the .IN Registry runs it.
+
+**Also known as:** NIXI EPP client, .IN Registry EPP client (inregistry, IN Registry), Tucows Registry EPP (tucowsregistry, TRS), `.in` domain EPP library.
+
+> **Unofficial.** This project is not affiliated with or endorsed by NIXI, the .IN Registry, or Tucows. Their names are used only to say which registry the library works with.
+
+A PHP library with the same API exists too: [allswebtech/nixi-epp-php](https://github.com/allswebtech/nixi-epp-php).
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Step by step from zero](#step-by-step-from-zero)
+- [Usage](#usage)
+- [Errors](#errors)
+- [Troubleshooting](#troubleshooting)
+- [Security notes](#security-notes)
+- [Performance](#performance)
+- [FAQ](#faq)
+- [Related](#related)
+- [Contributing](#contributing) · [License](#license)
+
+## Features
+
+- **Every command a registrar needs:** domain check (with prices), info, create, renew, update, delete, transfer (request, query, approve, reject, cancel), RGP restore and restore report; contact and host check, info, create, update, delete; poll request and ack; hello.
+- **Helpers for the usual jobs:** set the name servers to an exact list (missing host objects are created), transfer lock on or off, contacts by role, get or reset the auth code, create missing hosts, set a host's addresses, health check with timings.
+- **Extensions the registry offers:** DNSSEC (secDNS-1.1), grace period restore (rgp-1.0), fees and premium prices (fee-0.7). The login asks only for the extensions the registry's greeting offers.
+- **Safe by default:** the registry's certificate is always verified (the registry's server CAs are bundled), TLS 1.2 or later, mutual TLS with your client certificate, every answer's clTRID checked, a broken session closed without sending anything more, XML built with escaping and read with DOCTYPE and entities refused, passwords and auth codes masked in logs and errors.
+- **Catches mistakes before they cost a session:** expired or not-yet-valid certificate, key that does not match, chain in the wrong order, CSR given as certificate, password over 16 characters, non-ASCII postal address, invalid phone format, impossible dates, out-of-range periods.
+- **Small:** zero runtime dependencies (only `node:` built-ins), ESM and CommonJS builds with TypeScript types, `sideEffects: false`, nothing runs or reads a file at import, works inside bundlers (Next.js route handlers and server actions).
+- **One session, many commands:** connect once and send as many commands as you like; calls made at the same time are queued, because EPP answers one command at a time.
+
+## Requirements
+
+- Node.js 20 or newer.
+- An accredited .IN registrar account with access to the registry console.
+- A client certificate issued in the registry console for your EPP client ID, and its private key.
+- The public IP address of the machine that connects, whitelisted by the registry.
+
+## Install
+
+```sh
+npm install nixi-epp
+```
+
+## Quick start
+
+```js
+import { NixiEppClient } from 'nixi-epp';
+
+const client = new NixiEppClient({
+  environment: 'ote', // 'production' when you are ready
+  clientId: 'example_in',
+  password: process.env.NIXI_PASSWORD,
+  certificate: '/etc/nixi-epp/client.crt', // PEM text or a file path
+  privateKey: '/etc/nixi-epp/client.key',
+});
+
+const result = await client.withSession((c) => c.domain.check(['example.in', 'example.co.in']));
+console.log(result.domains); // [{ name: 'example.in', available: false, reason: 'In use' }, …]
+```
+
+CommonJS works the same: `const { NixiEppClient } = require('nixi-epp');`.
+
+## Step by step from zero
+
+### 1. Accreditation and console access
+
+You need to be an accredited registrar of the .IN Registry. Accreditation is done with NIXI; after it, the registry gives you:
+
+- a login to the **registry console** (the web interface), for the OT&E (test) environment and later for production;
+- an **EPP client ID** (in the examples here: `example_in`) and an **EPP password**.
+
+The EPP password must be 6 to 16 characters. EPP allows longer passwords only through the Login Security extension (RFC 8807), and the .IN Registry does not offer it.
+
+### 2. Generate an RSA 4096 key and a CSR
+
+The registry console signs client certificates for RSA keys of 4096 bits (SHA-256). Run this on the server that will connect, so the private key never leaves it:
+
+```sh
+mkdir -p /etc/nixi-epp && cd /etc/nixi-epp
+umask 077
+openssl genrsa -out client.key 4096
+openssl req -new -sha256 -key client.key -out client.csr -subj "/CN=example_in"
+chmod 600 client.key
+```
+
+Use your own client ID in `-subj`. The console sets the certificate's subject itself, so the subject in the CSR is only a label.
+
+To keep the key encrypted on disk, create it with a pass phrase instead, and pass the same pass phrase as the `passphrase` option:
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -aes-256-cbc -out client.key
+```
+
+### 3. Upload the CSR in the console
+
+In the registry console, open **EPP Certificates > New**, upload (or paste) `client.csr`, and submit. The console issues the certificate.
+
+### 4. Download the right file
+
+The console offers four downloads. Use them like this:
+
+| Download | What it is | Use it as |
+|---|---|---|
+| Certificate (leaf) | Your client certificate | `certificate` |
+| Full chain | Your certificate followed by the client CA | `certificate` (also accepted) |
+| Server CA chain | CAs of the registry's EPP servers, including two that expired on 9 Nov 2026 and the "TRS Production Server Root CA 2026" | Not needed: the library bundles the valid root. If you pass it as `caFile`, only the certificates valid today are used. |
+| Client CA | "TRS Production Root CA 2026", which signed your certificate | Not needed by the client |
+
+Save the certificate next to the key, for example as `/etc/nixi-epp/client.crt`. If your file starts with something other than `-----BEGIN CERTIFICATE-----`, convert it: `openssl x509 -inform der -in client.cer -out client.crt`.
+
+Check the pair before you connect (offline, nothing is sent):
+
+```js
+import { checkCredentials } from 'nixi-epp';
+
+const report = checkCredentials({ certificate: '/etc/nixi-epp/client.crt', privateKey: '/etc/nixi-epp/client.key', clientId: 'example_in' });
+console.log(report);
+// { subject: 'C=IN, O=…, CN=example_in', notAfter: '2027-…Z', daysLeft: 364, keyType: 'RSA', keyBits: 4096,
+//   chainCertificates: 0, warnings: [], problems: [] }
+```
+
+`problems` lists what will fail (expired, key does not match, chain before the certificate, a CSR instead of a certificate). `warnings` lists what still works but needs attention (fewer than 30 days left, a key smaller than RSA 4096, a common name that is not your client ID).
+
+### 5. Get your IP address whitelisted
+
+The registry accepts EPP connections only from whitelisted IP addresses. Find the public IP of the server that connects (`curl -4 https://ifconfig.me`) and ask the registry to whitelist it, for OT&E and for production. Without it, the connection is refused or times out, and the library reports a `connect` or `timeout` error that mentions the whitelist.
+
+### 6. Start with OT&E
+
+OT&E (Operational Test and Evaluation) is the registry's test environment: same commands, no real domains, no charges. Use `environment: 'ote'` with your OT&E client ID, password and certificate. The library connects to `epp.ote.nixiregistry.in:700` and verifies it against the bundled OT&E root CA.
+
+### 7. First connect and hello
+
+```js
+import { NixiEppClient } from 'nixi-epp';
+
+const client = new NixiEppClient({
+  environment: 'ote',
+  clientId: 'example_in',
+  password: process.env.NIXI_PASSWORD,
+  certificate: '/etc/nixi-epp/client.crt',
+  privateKey: '/etc/nixi-epp/client.key',
+  logger: (e) => console.log(e.type, e.command ?? '', e.code ?? '', e.ms ?? ''),
+});
+
+const greeting = await client.connect();
+console.log(greeting.serverId, greeting.extURIs);
+console.log(await client.hello());
+await client.close();
+```
+
+`connect()` checks the certificate and key, opens TLS, reads the registry's greeting and logs in. If it fails, the error's `kind` says why (see [Errors](#errors)).
+
+### 8. Go to production
+
+When everything works on OT&E:
+
+1. Get the production client ID, password and certificate (repeat steps 2 to 4 in the production console).
+2. Make sure the production IP whitelist holds your server's IP.
+3. Change `environment` to `'production'`. The library connects to `epp.nixiregistry.in:700` and verifies it against the bundled "TRS Production Server Root CA 2026".
+
+## Usage
+
+### The client
+
+```js
+const client = new NixiEppClient({
+  environment: 'production',     // or 'ote'
+  clientId: 'example_in',
+  password: process.env.NIXI_PASSWORD,
+  certificate: '/etc/nixi-epp/client.crt', // PEM text or a file path; leaf, leaf + chain or full chain
+  privateKey: '/etc/nixi-epp/client.key',  // PEM text or a file path
+  passphrase: process.env.NIXI_KEY_PASSPHRASE, // only for an encrypted key
+  timeouts: { connect: 10, read: 30 },     // SECONDS: connect + TLS + greeting, and each command
+  logger: (event) => {},                   // masked XML and timings
+  clTRIDPrefix: 'EXAMPLE',                 // start of every client transaction id
+  contactIdPrefix: 'EX',                   // start of generated contact ids
+  // caFile, host, port: overrides for tests or a proxy; a host override needs caFile.
+});
+```
+
+The constructor only checks the options; it reads no file and opens no connection.
+
+| Session method | What it does |
+|---|---|
+| `await client.connect()` | Checks the credentials, opens TLS, reads the greeting, logs in. Returns the greeting `{ serverId, serverDate, objURIs, extURIs }`. Does nothing when already connected. |
+| `await client.close()` | Logs out (when the session is in step) and closes. Never throws; safe to call twice. |
+| `await client.withSession(async (c) => …)` | `connect()`, your function, then `close()`, even when your function throws. |
+| `await client.hello()` | EPP hello: returns the greeting and keeps an idle session open. |
+| `await client.health()` | Greeting plus `connectMs`, `loginMs`, `helloMs`, `totalMs`; opens and closes a session if none is open. |
+| `client.connected`, `client.greeting`, `client.extensions` | State of the current session. |
+
+The registry ends a session after 30 seconds without a command. Keep a long-lived session open with `hello()` every 20 seconds, or use `withSession()` for each batch of work. The registry allows at most 10 sessions per registrar at the same time.
+
+Every command result carries `code` (the EPP result code), `message`, `clTRID` (the id this library sent) and `svTRID` (the registry's id). Dates are ISO 8601 UTC strings, and `date` holds the same dates as `YYYY-MM-DD`.
+
+### Domains
+
+```js
+// Availability, in the order asked (names the registry did not answer are left out).
+const { domains } = await client.domain.check(['example.in', 'example.co.in']);
+
+// With prices (fee-0.7): command create, renew, transfer or restore.
+const priced = await client.domain.check(['premium-example.in'], { fee: { command: 'create', years: 1 } });
+console.log(priced.domains[0].fee); // { currency: 'USD', command: 'create', years: 1, fees: [...], total: '2000.00', class: 'premium' }
+
+// Details. Only the sponsoring registrar gets authInfo; pass { authInfo } to read a domain you are transferring in.
+const info = await client.domain.info('example.in');
+console.log(info.statuses, info.nameservers, info.exDate, info.date.exDate, info.sponsored);
+
+// Register. Name servers must exist as host objects first (see client.host.ensure).
+const created = await client.domain.create({
+  name: 'example.in',
+  years: 1,
+  registrant: 'EX_C1',
+  contacts: { admin: 'EX_C1', tech: 'EX_C2', billing: 'EX_C1' },
+  nameservers: ['ns1.example.net', 'ns2.example.net'],
+  // authInfo: generated with generateAuthCode() when omitted; returned as created.authInfo
+  // dsData: [{ keyTag: 12345, alg: 13, digestType: 2, digest: '…64 hex…' }],
+  // fee: { amount: '2000.00', currency: 'USD' }, // for a premium price, from check(…, { fee })
+});
+
+// Renew: pass the current expiry day. A repeated call with the old day is refused, so it can never renew twice.
+await client.domain.renew('example.in', info.date.exDate, 1);
+
+// Update: add / rem / chg in one command.
+await client.domain.update('example.in', {
+  add: { nameservers: ['ns3.example.net'], statuses: ['clientTransferProhibited'], contacts: [{ type: 'tech', id: 'EX_C3' }] },
+  rem: { nameservers: ['ns1.example.net'], contacts: [{ type: 'tech', id: 'EX_C2' }], dsData: 'all' },
+  chg: { registrant: 'EX_C4', authInfo: 'New-Auth-Code1' },
+});
+
+await client.domain.delete('example.in');
+```
+
+Transfers:
+
+```js
+await client.domain.transferRequest('example.in', { authInfo: 'Code-From-Old-Registrar1', years: 1 });
+await client.domain.transferQuery('example.in');
+await client.domain.transferCancel('example.in');   // gaining registrar withdraws
+await client.domain.transferApprove('example.in');  // losing registrar lets it go
+await client.domain.transferReject('example.in');   // losing registrar refuses
+```
+
+Restore a deleted domain (RGP, RFC 3915). The domain must be in `redemptionPeriod`; after the request it is `pendingRestore`, and the report completes the restore:
+
+```js
+await client.domain.restore('example.in');
+await client.domain.restoreReport('example.in', {
+  preData: 'Registrant EX_C1; name servers ns1.example.net, ns2.example.net',
+  postData: 'Registrant EX_C1; name servers ns1.example.net, ns2.example.net',
+  delTime: '2026-12-01T10:00:00Z',
+  resTime: new Date(),
+  resReason: 'The registrant asked for the restore.',
+  statements: [
+    'This registrar has not restored the domain name in order to assume the rights to use or sell it for itself or for any third party.',
+    'The information in this report is true to the best of this registrar’s knowledge.',
+  ],
+});
+```
+
+Helpers (several commands in one session):
+
+```js
+await client.domain.setNameservers('example.in', ['ns1.example.net', 'ns2.example.net']); // { added, removed, hostsCreated }
+await client.domain.setLock('example.in', true);                                          // { locked, changed }
+await client.domain.setContacts('example.in', { registrant: 'EX_C1', admin: 'EX_C1', tech: 'EX_C2' }); // { changed: ['tech'] }
+await client.domain.getAuthCode('example.in');   // { authInfo, sponsored }
+await client.domain.resetAuthCode('example.in'); // { authInfo } — a new code from generateAuthCode()
+```
+
+### Contacts
+
+Postal fields (name, org, street, city, sp, pc) must be plain ASCII: they go out as the international postal address, which the registry refuses in any other characters. Phone numbers are `+CC.NUMBER`.
+
+```js
+const c = await client.contact.create({
+  // id: generated as PREFIX_XXXXXXXXXX from contactIdPrefix when omitted
+  name: 'Example Person',
+  org: 'Example Org',
+  street: ['1 Example Road', 'Floor 2'],
+  city: 'New Delhi',
+  sp: 'Delhi',
+  pc: '110001',
+  cc: 'IN',
+  voice: '+91.9876543210',
+  email: 'person@example.in',
+});
+console.log(c.id);
+
+await client.contact.check(['EX_C1', 'EX_C2']);  // { contacts: [{ id, available, reason }] }
+await client.contact.info('EX_C1');
+await client.contact.update('EX_C1', { chg: { email: 'new@example.in', voice: '+91.9876500000' } });
+await client.contact.update('EX_C1', { chg: { street: ['2 New Road'], city: 'Mumbai', cc: 'IN' } }); // an address needs street, city and cc
+await client.contact.delete('EX_C1');
+```
+
+### Hosts (name servers)
+
+```js
+await client.host.check(['ns1.example.in']);
+await client.host.create('ns1.example.in', ['203.0.113.10', '2001:db8::10']); // addresses only for hosts inside your .in domain
+await client.host.create('ns1.example.net');                                  // a host outside .in: no addresses
+await client.host.info('ns1.example.in');
+await client.host.update('ns1.example.in', { add: { addrs: ['203.0.113.11'] }, rem: { addrs: ['203.0.113.10'] } });
+await client.host.setAddresses('ns1.example.in', ['203.0.113.11']);           // exact list: { added, removed }
+await client.host.ensure(['ns1.example.net', 'ns2.example.net']);            // creates the missing ones: { created, existing }
+await client.host.delete('ns1.example.in');
+```
+
+### Poll messages
+
+The registry queues messages for you (transfer requests, deletions and similar). Read the oldest, handle it, then acknowledge it:
+
+```js
+for (;;) {
+  const m = await client.poll.request();
+  if (m.count === 0) break;
+  console.log(m.id, m.qDate, m.text, m.transfer);
+  await client.poll.ack(m.id);
+}
+```
+
+### Utilities
+
+```js
+import { generateAuthCode, generateContactId, checkCredentials, isNixiEppError, HOSTS, NS } from 'nixi-epp';
+
+generateAuthCode();        // 16 characters from the OS CSPRNG, upper, lower, digit and one of !=+-
+generateContactId('EX');   // 'EX_7Q2M9XK4PA'
+```
+
+### Logging
+
+`logger` receives one event per step: `connect`, `command` (with `request` and `response` XML, `code`, `ms`), `warning`, `error` and `close`. Passwords, auth codes and everything inside `<authInfo>` are replaced by `****` before the event is built. A logger that throws does not affect the session.
+
+```js
+const client = new NixiEppClient({ ...options, logger: (e) => console.log(JSON.stringify(e)) });
+```
+
+### Next.js and bundlers
+
+The package works in a Next.js route handler or server action (Node.js runtime, not the Edge runtime). It imports only `node:` built-ins, has no dynamic `require`, and reads no file at import: the registry's CA certificates are embedded as text. Pass the certificate and key as PEM text (for example from environment variables) or as file paths. A complete route handler is in [`examples/nextjs-route.ts`](examples/nextjs-route.ts).
+
+More examples: [`examples/`](examples/) (check, register, renew, transfer in, poll worker, credentials check, CommonJS).
+
+## Errors
+
+Every error is a `NixiEppError` with `kind`, `retryable`, `message`, and where it applies `eppCode`, `clTRID`, `svTRID`, `command` and `reasons` (the registry's own explanation). Use `isNixiEppError(err)` rather than `instanceof` when your application may load both the ESM and the CommonJS build.
+
+| `kind` | `retryable` | What happened | What to do |
+|---|---|---|---|
+| `config` | no | Bad options or files: certificate, key, CA, password length, not connected | Fix the setup; the message says what. |
+| `client_cert` | no | The registry refused your client certificate during TLS | Use the certificate issued for this client ID, with its key; check it has not expired or been replaced. |
+| `server_cert` | no | The registry's certificate did not verify | Check `environment`; do not set `host` without the right `caFile`. |
+| `connect` | yes | TCP or TLS connection failed (refused, unreachable, reset) | Check the IP whitelist and the network; retry later. |
+| `timeout` | yes | No answer in time. The session is closed. | Retry on a new session. |
+| `transport` | yes | The connection broke after it was open | Retry on a new session. |
+| `protocol` | yes | Desync: a wrong clTRID, a bad or extra frame, an answer that is not EPP. The session is closed and nothing more was sent on it. | Retry on a new session (`close()`, then `connect()`). |
+| `auth` | no | Login refused (EPP 2200 or 2501) | Check client ID, password and certificate. Do not retry in a loop: repeated failed logins can lock the registrar account. |
+| `command` | only 2400 and 2500–2502 | The registry answered with a result code of 2000 or more (`eppCode`) | Read `message` and `reasons`. 2500–2502 close the session. |
+| `validation` | no | Refused by the library before anything was sent | Fix the input; the message names the field. |
+
+```js
+import { isNixiEppError } from 'nixi-epp';
+
+try {
+  await client.domain.create(input);
+} catch (err) {
+  if (isNixiEppError(err) && err.kind === 'command' && err.eppCode === 2302) {
+    // the domain exists
+  } else if (isNixiEppError(err) && err.retryable) {
+    // try again later, on a new session
+  } else throw err;
+}
+```
+
+## Troubleshooting
+
+**"the client certificate expired on …" (`config`).** Issue a new certificate in the registry console (EPP Certificates > New, with a new CSR) and configure it with its key. `checkCredentials()` warns 30 days before the end.
+
+**"the private key does not belong to the certificate" (`config`).** The key and certificate are from different pairs, often after a renewal. Use the key that made the CSR of this certificate. Compare them with `openssl x509 -noout -pubkey -in client.crt | openssl sha256` and `openssl pkey -pubout -in client.key | openssl sha256`.
+
+**"the certificate file lists the chain before the registrar certificate" (`config`).** Put your certificate first in the file, then the chain, or use the leaf alone.
+
+**"certificate is a certificate signing request (CSR)" (`config`).** You configured the CSR. Upload it in the console and use the certificate it issues.
+
+**`server_cert`: "the registry's certificate … did not verify".** The server presented a certificate the CA does not trust, or for another host name. With the default settings this means something between you and the registry is intercepting TLS, or `environment` is wrong. With `host` set, `caFile` must hold the CA of that server.
+
+**`client_cert`: "the registry refused this client certificate".** The certificate is not one the registry issued, was replaced by a newer one, or expired. Check `checkCredentials()`; issue a new one if needed.
+
+**`connect` or `timeout`: "is this server's IP address on the registry's whitelist?"** The registry accepts connections only from whitelisted IPs. Check the public IP of the server (`curl -4 https://ifconfig.me`) and ask the registry to whitelist it. A container or NAT may leave through another IP than you expect.
+
+**`auth`: EPP 2200 "Authentication error".** The client ID or password is wrong, or the certificate belongs to another client ID ("clID provided does not match certificate commonName field"). Stop and fix it: repeated failed logins can lock the account.
+
+**`command`: EPP 2502 "Session limit exceeded".** The registry allows at most 10 sessions per registrar. Close sessions you do not use (`close()`), reuse one client for many commands, and check other processes that log in with the same client ID.
+
+**"password is longer than 16 characters".** EPP allows 6 to 16 characters, and the .IN Registry does not offer the Login Security extension (RFC 8807) that longer passwords need. Set a password of 6 to 16 characters in the registry console.
+
+**EPP 2005 "string contains non-ASCII characters".** The international postal address takes printable ASCII only. The library refuses such contact data before sending and names the field; transliterate it (for example `Café` to `Cafe`).
+
+**EPP 2306 on renew.** `curExpDate` must be the domain's current expiry day. Read it with `domain.info()` and pass `info.date.exDate`.
+
+**EPP 2001 "Command syntax error".** The registry validates every command against the EPP schemas. This library's commands are tested against them; if you see 2001, please open an issue with the masked request from the logger.
+
+## Security notes
+
+- **Key storage.** Keep the private key on the server that connects, readable only by the user that runs your application: `chmod 600 client.key` and `chown app-user client.key`. Never put the key, the certificate or the password under a web root, in a repository, or in a Docker image layer.
+- **Secrets in configuration.** Pass the password and pass phrase from environment variables or a secret manager. Certificate and key may also be PEM text from a secret manager.
+- **Logs.** The logger and every error mask passwords, auth codes and anything inside `<authInfo>`, even when the registry quotes them back. Do not log the options object itself.
+- **Verification is not optional.** There is no option to switch off certificate verification, and `NODE_TLS_REJECT_UNAUTHORIZED=0` does not change it.
+- **Least privilege.** Allow outgoing TCP port 700 to the registry host only from the machines that need it.
+- **Auth codes.** `generateAuthCode()` uses the operating system's CSPRNG. Give an auth code only to the registrant, and reset it after a transfer.
+
+## Performance
+
+One client keeps one session: log in once, then send as many commands as you need. Nothing is parsed or read until you use it. Measured on 12 Dec 2026 with `npm run bench` (Apple M1 Pro, macOS, Node.js 26.13), against the fake TLS registry in this repository:
+
+| Measure | Result |
+|---|---|
+| Package (`npm pack`) | 88.8 kB tarball, 292 kB unpacked, 22 files, no dependencies |
+| Cold `require()` / `import()` in a fresh process | 4.4 ms / 5.9 ms |
+| Connect + TLS + greeting + login (local) | 15 ms |
+| 1,000 `domain:check` commands on one session | median 0.081 ms, p95 0.151 ms, p99 0.237 ms per command (10,700 commands/s) |
+
+These numbers are the library's own overhead. Against the real registry, the network round trip and the registry's rate limiting decide the speed.
+
+## FAQ
+
+### How do I connect to the NIXI EPP server?
+
+Create a `NixiEppClient` with your client ID, password, client certificate and key, then call `connect()` or use `withSession()`. The library connects over TLS to `epp.nixiregistry.in` port 700 (production) or `epp.ote.nixiregistry.in` port 700 (OT&E), verifies the registry's certificate, sends your client certificate and logs in. Your server's IP address must be whitelisted by the registry.
+
+### Which certificate file do I use?
+
+Use the certificate (leaf) or the full chain you downloaded from the registry console for your client ID, with the private key that made its CSR. You do not need the server CA chain or the client CA files: the library bundles the registry's server root CAs.
+
+### Does NIXI support loginSec?
+
+No. The .IN Registry's greeting does not offer the Login Security extension (RFC 8807), so the EPP password must be 6 to 16 characters. The library refuses a longer password with a clear message before connecting.
+
+### Is this the Tucows Registry EPP client?
+
+It is an independent, unofficial EPP client for the .IN Registry, whose EPP platform is run by Tucows Registry Services (TRS). It follows the registry's EPP technical guide and the EPP RFCs. It is not made, endorsed or supported by Tucows or NIXI.
+
+### What is the .IN Registry / inregistry EPP?
+
+It is the EPP service through which accredited registrars register and manage `.in` domains at the .IN Registry, the registry run by NIXI (National Internet Exchange of India). People also call it "inregistry" or "IN Registry EPP". Registrars connect to it over TLS on port 700 with a client certificate and a password.
+
+### .in vs .co.in: does the library handle both?
+
+Yes. `example.in` and names under the second-level zones such as `example.co.in`, `example.net.in`, `example.org.in`, `example.firm.in`, `example.gen.in` and `example.ind.in` are all `.in` names at the same registry. The library accepts any name ending in `.in` with two or three labels; the registry decides which zones are open.
+
+### OT&E vs production: what is the difference?
+
+OT&E is the registry's test environment: same EPP commands, separate credentials and certificates, no real domains and no charges. Production is the live registry. Use `environment: 'ote'` until your integration works, then switch to `'production'` with the production client ID, password and certificate.
+
+### Why do I get "Session limit exceeded" (EPP 2502)?
+
+The registry allows at most 10 sessions per registrar at the same time. Reuse one client for many commands, close sessions you do not need, and check other servers that log in with the same client ID.
+
+### Does it keep the session alive?
+
+The registry ends a session after 30 seconds without a command. Call `hello()` every 20 seconds in a long-running worker, or open a session per batch with `withSession()`. If the registry closed the session, the next command fails with a clear `protocol` error; call `close()` and `connect()` again.
+
+### Does it support internationalised (IDN) domains or .भारत?
+
+Not yet. Names must be ASCII and end in `.in`; an IDN under `.in` can be sent in its A-label form (`xn--…`), but the library does not send the registry's IDN extension, and `.भारत` names are refused.
+
+### Can I use it from PHP or WHMCS?
+
+Yes, through the sibling projects: [nixi-epp-php](https://github.com/allswebtech/nixi-epp-php) has the same API in PHP, and the [WHMCS registrar module](https://github.com/allswebtech/inregistry-registrars-whmcs-module) builds on it.
+
+## Related
+
+- [allswebtech/nixi-epp-php](https://github.com/allswebtech/nixi-epp-php): the same library for PHP 8.1+ (`composer require allsweb/nixi-epp`).
+- [allswebtech/inregistry-registrars-whmcs-module](https://github.com/allswebtech/inregistry-registrars-whmcs-module): .IN Registry registrar module for WHMCS.
+- RFCs: [5730](https://www.rfc-editor.org/rfc/rfc5730) (EPP), [5731](https://www.rfc-editor.org/rfc/rfc5731) (domains), [5732](https://www.rfc-editor.org/rfc/rfc5732) (hosts), [5733](https://www.rfc-editor.org/rfc/rfc5733) (contacts), [5734](https://www.rfc-editor.org/rfc/rfc5734) (TCP transport), [3915](https://www.rfc-editor.org/rfc/rfc3915) (grace period), [5910](https://www.rfc-editor.org/rfc/rfc5910) (DNSSEC), [draft-brown-epp-fees-04](https://datatracker.ietf.org/doc/html/draft-brown-epp-fees-04) (fee-0.7).
+
+## Contributing
+
+Contributions are welcome: bug reports, fixes, new commands and better docs. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the tests and how to add a command, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © AllsWeb
