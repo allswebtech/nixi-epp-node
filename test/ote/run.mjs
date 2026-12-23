@@ -5,7 +5,7 @@
 //   node test/ote/run.mjs    (on the whitelisted machine; configuration from environment variables)
 // See README.md, "OT&E live suite", for the variables and what each scenario records.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { SocketAddress, isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { performance } from 'node:perf_hooks';
@@ -84,7 +84,9 @@ const started = new Date();
 const stamp = started.toISOString().replace(/[-:T]/g, '').slice(0, 14);
 // The report holds client ids, addresses and domain names: outside the repository by default, and
 // readable by the operator only.
-const OUT = env.NIXI_OTE_OUT ? path.resolve(env.NIXI_OTE_OUT) : path.join(tmpdir(), `nixi-epp-ote-${stamp}`);
+// The default folder is new and private (mkdtemp): a guessable name in the shared temp folder
+// could already exist, made or linked there by another user.
+const OUT = env.NIXI_OTE_OUT ? path.resolve(env.NIXI_OTE_OUT) : mkdtempSync(path.join(tmpdir(), `nixi-epp-ote-${stamp}-`));
 mkdirSync(OUT, { recursive: true, mode: 0o700 });
 chmodSync(OUT, 0o700);
 const TRANSCRIPT = path.join(OUT, 'transcript.log');
@@ -599,7 +601,7 @@ S.S15 = async () => {
   const c3 = client(A);
   await step('S15.4', 'login with the original password', { ok: true }, () => c3.connect());
   await c3.close();
-  writeFileSync(recovery, '');
+  writeFileSync(recovery, '', { mode: 0o600 });
   state();
 };
 

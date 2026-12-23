@@ -202,6 +202,20 @@ describe('contacts', () => {
     refused(() => v.contactData({ ...good, email: 'not-an-email' }), /email/);
   });
 
+  it('email: one @, no white space, a dot inside the domain (the rule of the earlier pattern)', () => {
+    for (const ok of ['a@b.c', 'first.last@example.in', 'a@b..c', 'a@.b.c', 'a@b.c.', 'x+y@sub.example.co.in', 'ü@例え.テスト']) {
+      assert.equal(v.email(ok, 'email', true), ok, ok);
+    }
+    for (const bad of ['@b.c', 'a@b', 'a@.b', 'a@b.', 'a@bc', 'a@@b.c', 'a@b@c.d', 'a b@c.d', 'a@b\u00a0.c', 'a@b.c d', 'a.b.c']) {
+      refused(() => v.email(bad, 'email', true), /not a valid email/);
+    }
+    assert.equal(v.email(' a@b.c\n', 'email', true), 'a@b.c', 'trimmed first');
+    // Many dots, then a second @: refused at once (the old pattern backtracked on these).
+    const started = Date.now();
+    for (let i = 0; i < 2000; i++) refused(() => v.email(`a@${'.'.repeat(250)}@`, 'email', true));
+    assert.ok(Date.now() - started < 2000);
+  });
+
   it('an address change needs street, city and cc together', () => {
     refused(() => v.contactChange({ city: 'Example City' }), /street, city and cc/);
     assert.deepEqual(v.contactChange({ email: 'new@example.in' }), { postal: null, email: 'new@example.in' });

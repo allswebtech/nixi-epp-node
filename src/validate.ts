@@ -13,7 +13,17 @@ const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 const CONTROL = /[\u0000-\u001F\u007F]/;
 const PRINTABLE_ASCII = /^[\x20-\x7E]*$/;
 const PHONE = /^\+[0-9]{1,3}\.[0-9]{1,14}$/;
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/**
+ * local@domain: no white space, exactly one "@", something before it, and a "." in the domain
+ * that is neither its first nor its last character. Written without a regex: the pattern
+ * `[^\s@]+\.[^\s@]+` is ambiguous on dots (CodeQL js/polynomial-redos).
+ */
+function isEmail(v: string): boolean {
+  if (/\s/.test(v)) return false;
+  const at = v.indexOf('@');
+  if (at < 1 || v.indexOf('@', at + 1) >= 0) return false;
+  return v.slice(at + 2, -1).includes('.');
+}
 
 function str(v: unknown, field: string): string {
   if (typeof v !== 'string') throw invalid(`${field} must be a string`);
@@ -338,7 +348,7 @@ function countryCode(value: unknown): string {
 
 export function email(value: unknown, field: string, required: boolean): string | null {
   const v = text(value, field, 255, { ascii: false, required });
-  if (v !== null && !EMAIL.test(v)) throw invalid(`${field} is not a valid email address`);
+  if (v !== null && !isEmail(v)) throw invalid(`${field} is not a valid email address`);
   return v;
 }
 

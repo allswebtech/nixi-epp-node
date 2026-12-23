@@ -413,7 +413,7 @@ describe('secrets never leak', () => {
     const { client } = clientFor(fake, pki);
     await client.connect();
     const code = 'Echo&Me<Secret1';
-    fake.next({ code: 2202, reason: `invalid authorization information: ${code}`, value: `<domain:pw xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">${code.replace('&', '&amp;').replace('<', '&lt;')}</domain:pw>` });
+    fake.next({ code: 2202, reason: `invalid authorization information: ${code}`, value: `<domain:pw xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">${code.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</domain:pw>` });
     const err = await client.domain.transferRequest('example.in', { authInfo: code }).catch((e: unknown) => e as Error);
     assert.ok(isNixiEppError(err));
     assert.ok(!err.message.includes(code) && !err.message.includes('Echo&amp;Me'), err.message);
