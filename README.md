@@ -518,7 +518,7 @@ node test/ote/run.mjs        # or, in a full checkout: npm run test:ote
 | `NIXI_OTE_HOST`, `NIXI_OTE_PORT` | `epp.ote.nixiregistry.in`, `700` | Another host must have an `ote` label (or be `localhost`) and needs `NIXI_OTE_CA`. |
 | `NIXI_OTE_CA` | the bundled OT&E root | Server CA. One that holds the production root is refused. |
 | `NIXI_OTE_PREFIX` | `OTE` | Start of every contact id and clTRID (letters and digits, at most 8). |
-| `NIXI_OTE_OUT` | `<temp folder>/nixi-epp-ote-<time>` | Folder for the report, readable by you only; the path is printed at the start. It holds client ids, addresses and domain names, so keep it out of any repository (`.gitignore` here covers `ote-report-*/`). |
+| `NIXI_OTE_OUT` | a new folder `<temp folder>/nixi-epp-ote-<time>-<random>` | Folder for the report, readable by you only; the path is printed at the start. It holds client ids, addresses and domain names, so keep it out of any repository (`.gitignore` here covers `ote-report-*/`). |
 | `NIXI_OTE_ALLOW_DOCUMENTATION_ADDRESSES` | off | `1` lets documentation glue through, only against a local registry (`localhost`): for the offline test of this suite. |
 | `NIXI_OTE_ONLY` | all | Comma list of scenario ids, e.g. `S07,S08`. What a scenario needs (contacts, a domain) is created for it. |
 | `NIXI_OTE_ALLOW_PASSWORD_CHANGE` | off | `1` runs S15, which changes account A's password and back. |

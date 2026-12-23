@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -122,6 +123,28 @@ describe('checkCredentials (offline, before any connection)', () => {
     const der = path.join(pki.dir, 'cert.der');
     writeFileSync(der, Buffer.from([0x30, 0x82, 0x01, 0x00]));
     assert.match(checkCredentials({ ...base(), certificate: der }).problems.join(), /is not PEM/);
+  });
+
+  it('a directory or a FIFO is named as not a file, and the FIFO does not hang the check', { skip: process.platform === 'win32' ? 'no FIFOs on Windows' : false }, () => {
+    assert.match(checkCredentials({ ...base(), certificate: pki.dir }).problems.join(), /is not a file/);
+    const fifo = path.join(pki.dir, 'cert.fifo');
+    execFileSync('mkfifo', [fifo]);
+    assert.match(checkCredentials({ ...base(), certificate: fifo }).problems.join(), /is not a file/);
+  });
+
+  it('PEM blocks: one END per BEGIN of the same type, a header inside another, many headers without END within 2 seconds', () => {
+    // A header without END does not hide the block that starts inside it.
+    const nested = `-----BEGIN JUNK${pki.client.cert}`;
+    assert.deepEqual(checkCredentials({ ...base(), certificate: nested }).problems, []);
+    // An unterminated block of another type before the certificate does not hide it either.
+    assert.deepEqual(checkCredentials({ ...base(), certificate: `-----BEGIN X509 CRL-----\nabc\n${pki.client.cert}` }).problems, []);
+    // Two blocks with nothing between them are both found.
+    assert.equal(checkCredentials({ ...base(), certificate: pki.client.cert.trim() + pki.clientCa.cert }).chainCertificates, 1);
+    const started = Date.now();
+    for (const many of ['-----BEGIN CERTIFICATE-----\n'.repeat(40_000), Array.from({ length: 40_000 }, (_, i) => `-----BEGIN T${i}-----\n`).join('')]) {
+      assert.match(checkCredentials({ ...base(), certificate: many }).problems.join(), /no readable PEM certificate/);
+    }
+    assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
   });
 
   it('the bundled CAs are valid today; a caFile with no valid CA is refused', () => {

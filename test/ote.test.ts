@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -124,6 +124,31 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
       assert.deepEqual(readdirSync(ROOT).filter((f) => f.startsWith('ote-report-')), before);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('without NIXI_OTE_OUT the report folder is new: a folder already at a guessable name is not used', async () => {
+    // The names the suite would have used before (nixi-epp-ote-<UTC time to the second>), planted for the next minute.
+    const planted: string[] = [];
+    for (let s = -2; s < 60; s++) {
+      const stamp = new Date(Date.now() + s * 1000).toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      const dir = path.join(tmpdir(), `nixi-epp-ote-${stamp}`);
+      if (existsSync(dir)) continue;
+      mkdirSync(dir, { mode: 0o700 });
+      writeFileSync(path.join(dir, 'planted'), '');
+      planted.push(dir);
+    }
+    let dir: string | undefined;
+    try {
+      const r = await runSuite({ ...accountEnv(), NIXI_OTE_ONLY: 'S05' });
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      dir = /report in (\S+)/.exec(r.stdout)?.[1];
+      assert.ok(dir && !planted.includes(dir), `report folder ${dir}`);
+      assert.ok(!existsSync(path.join(dir, 'planted')));
+      assert.equal(statSync(dir).mode & 0o777, 0o700);
+    } finally {
+      for (const d of planted) rmSync(d, { recursive: true, force: true });
+      if (dir && !planted.includes(dir)) rmSync(dir, { recursive: true, force: true });
     }
   });
 

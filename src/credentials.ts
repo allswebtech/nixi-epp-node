@@ -5,7 +5,7 @@
  * names: never key material.
  */
 import { X509Certificate, createPrivateKey, type KeyObject } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 
 import { OTE_CA, PRODUCTION_CA } from './ca.js';
 import type { CredentialReport, Environment } from './types.js';
@@ -36,7 +36,8 @@ export interface LoadedCredentials {
   ca: string;
 }
 
-const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]+)-----[\s\S]+?-----END \1-----/g;
+const PEM_BEGIN = /-----BEGIN ([A-Z0-9 ]+)-----/g;
+const PEM_END = /-----END ([A-Z0-9 ]+)-----/g;
 
 function isPem(v: string): boolean {
   return v.includes('-----BEGIN ');
@@ -79,23 +80,69 @@ function readPem(value: unknown, label: string): { text: string } | { error: str
   const what = 'not PEM text ("-----BEGIN …-----"), not base64-encoded PEM, and not the path of a readable file';
   // eslint-disable-next-line no-control-regex
   if (value.length > MAX_PATH || /[\x00-\x1f\x7f]/.test(value)) return { error: `${label}: ${shown(value)} is ${what}` };
+  let fd: number | null = null;
   try {
-    const st = statSync(value);
+    // One descriptor for the check and the read, so the file checked is the file read.
+    // Non-blocking: opening a FIFO must not wait for a writer before fstat can refuse it.
+    fd = openSync(value, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
     // It exists, so it is a path and naming it reveals nothing.
     if (!st.isFile()) return { error: `${label}: ${value} is not a file` };
     if (st.size > MAX_FILE_BYTES) return { error: `${label}: ${value} is larger than 1 MiB, so it is not a PEM file` };
-    const text = readFileSync(value, 'utf8');
+    const text = readFileSync(fd, 'utf8');
     if (!isPem(text)) return { error: `${label}: ${value} is not PEM (it must hold "-----BEGIN …-----"; convert a DER file with: openssl x509 -inform der -in file.crt -out file.pem)` };
     return { text };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? 'error';
+    // Windows cannot open a directory as a file.
+    if (code === 'EISDIR') return { error: `${label}: ${value} is not a file` };
     const name = shown(value);
     return { error: name === value ? `${label}: cannot read ${value} (${code})` : `${label}: ${name} is ${what} (${code})` };
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
+/** Every match of a global `re` in `s`, overlapping ones included (each search starts one past the last match). */
+function* matchesFrom(re: RegExp, s: string): Generator<RegExpExecArray> {
+  re.lastIndex = 0;
+  for (let m = re.exec(s); m; m = re.exec(s)) {
+    yield m;
+    re.lastIndex = m.index + 1;
+  }
+}
+
+/**
+ * The PEM blocks in order: each BEGIN header up to the first END of the same type that starts
+ * at least one character after it; the search goes on after the block, or one character after
+ * a header that has no END. Linear in the text: the END positions are found once, and each
+ * type's list is walked forward only (headers come in order), however many headers have no END.
+ */
 function blocks(pem: string): Array<{ type: string; text: string }> {
-  return [...pem.matchAll(PEM_BLOCK)].map((m) => ({ type: m[1]!, text: m[0] }));
+  const ends = new Map<string, number[]>();
+  for (const m of matchesFrom(PEM_END, pem)) {
+    const list = ends.get(m[1]!);
+    if (list) list.push(m.index);
+    else ends.set(m[1]!, [m.index]);
+  }
+  const next = new Map<string, number>();
+  const out: Array<{ type: string; text: string }> = [];
+  PEM_BEGIN.lastIndex = 0;
+  for (let m = PEM_BEGIN.exec(pem); m; m = PEM_BEGIN.exec(pem)) {
+    const type = m[1]!;
+    const list = ends.get(type) ?? [];
+    let k = next.get(type) ?? 0;
+    while (k < list.length && list[k]! < m.index + m[0].length + 1) k++;
+    next.set(type, k);
+    if (k === list.length) {
+      PEM_BEGIN.lastIndex = m.index + 1;
+      continue;
+    }
+    const stop = list[k]! + `-----END ${type}-----`.length;
+    out.push({ type, text: pem.slice(m.index, stop) });
+    PEM_BEGIN.lastIndex = stop;
+  }
+  return out;
 }
 
 function parseCerts(pem: string): X509Certificate[] {
