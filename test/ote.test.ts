@@ -128,11 +128,13 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
   });
 
   it('without NIXI_OTE_OUT the report folder is new: a folder already at a guessable name is not used', async () => {
-    // The names the suite would have used before (nixi-epp-ote-<UTC time to the second>), planted for the next minute.
+    // The names the suite would have used before (nixi-epp-ote-<UTC time to the second>), planted for the next minute
+    // in a temp folder of this test's own, which the suite gets as its temp folder.
+    const temp = mkdtempSync(path.join(tmpdir(), 'nixi-epp-ote-test-'));
     const planted: string[] = [];
     for (let s = -2; s < 60; s++) {
       const stamp = new Date(Date.now() + s * 1000).toISOString().replace(/[-:T]/g, '').slice(0, 14);
-      const dir = path.join(tmpdir(), `nixi-epp-ote-${stamp}`);
+      const dir = path.join(temp, `nixi-epp-ote-${stamp}`);
       if (existsSync(dir)) continue;
       mkdirSync(dir, { mode: 0o700 });
       writeFileSync(path.join(dir, 'planted'), '');
@@ -140,15 +142,16 @@ describe('OT&E live suite: every scenario against the fake registry', { skip: bu
     }
     let dir: string | undefined;
     try {
-      const r = await runSuite({ ...accountEnv(), NIXI_OTE_ONLY: 'S05' });
+      const r = await runSuite({ ...accountEnv(), NIXI_OTE_ONLY: 'S05', TMPDIR: temp, TMP: temp, TEMP: temp });
       assert.equal(r.code, 0, r.stdout + r.stderr);
       dir = /report in (\S+)/.exec(r.stdout)?.[1];
       assert.ok(dir && !planted.includes(dir), `report folder ${dir}`);
+      assert.equal(path.dirname(dir), temp, 'the suite used the temp folder it was given');
       assert.ok(!existsSync(path.join(dir, 'planted')));
       assert.equal(statSync(dir).mode & 0o777, 0o700);
     } finally {
-      for (const d of planted) rmSync(d, { recursive: true, force: true });
-      if (dir && !planted.includes(dir)) rmSync(dir, { recursive: true, force: true });
+      rmSync(temp, { recursive: true, force: true });
+      if (dir && path.dirname(dir) !== temp) rmSync(dir, { recursive: true, force: true });
     }
   });
 
