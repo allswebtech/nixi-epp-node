@@ -6,7 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Planned as 1.0.0, the first release.
+### Security
+
+- The email check in contact input no longer uses a regular expression that could take polynomial time on a long run of dots (CodeQL `js/polynomial-redos`).
+- PEM certificates and keys are split into blocks in linear time, however many `BEGIN` headers have no `END`.
+- A certificate or key given as a file path is checked and read through one file descriptor, so the file checked is the file read, and a FIFO is refused instead of blocking.
+
+## [1.0.0] - 2026-12-12
+
+The first release.
 
 ### Added
 
@@ -30,4 +38,5 @@ Planned as 1.0.0, the first release.
 - ESM and CommonJS builds with TypeScript types; no runtime dependencies.
 - The OT&E live suite (`npm run test:ote`, or `node test/ote/run.mjs` next to a built `dist/`): opt-in scenarios S01 to S16 against a registrar's own OT&E accounts, with a JSON report and a masked transcript. It refuses to start against production.
 
-[Unreleased]: https://github.com/allswebtech/nixi-epp-node/commits/main
+[Unreleased]: https://github.com/allswebtech/nixi-epp-node/compare/v1.0.0...main
+[1.0.0]: https://github.com/allswebtech/nixi-epp-node/releases/tag/v1.0.0
